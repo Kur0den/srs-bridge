@@ -100,6 +100,14 @@ uv run python tools/probe.py --preset fox3 --seconds 30
   - コンテナを作り直した直後で、Discord 側にまだ古い voice state が残っている
     （コードは繋ぐ前に `change_voice_state(channel=None)` で消してから 1 回だけ再試行する）
   - 同じボットが別の場所（別コンテナ・別ホスト）から VC に居る
+- **VC に居るのに誰にも聞こえない** → まず `[audio]` ログの `peak_max` と `sent` を見る。
+  `peak_max` が 0 なら無音を作っている。`sent` が増えて `udp_err=0` なら送信はしている。
+  そのうえで無音なら **DAVE（音声の E2EE）** を疑う。DAVE のチャンネルでは MLS で暗号化された
+  音しか通らず、discord.py は `dave_session` が ready でないと平文を送ってしまう（＝全員に捨てられる）。
+  ログの `dave=N/ready|wait` が `wait` のままなら、
+    1. サーバー設定で音声のエンドツーエンド暗号化を切る
+    2. `SRS_SELF_DEAF=0` で入り直す（deafen 中はグループに入れてもらえない環境がある）
+    3. `[vc] DAVE が ready にならない` が出続けるなら、その旨を残す
 
 ## 開発
 

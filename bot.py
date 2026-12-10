@@ -38,7 +38,7 @@ VOICE_TIMEOUT = 20.0
 # 監視ログの間隔
 WATCHDOG_SECONDS = 5.0
 # 起動ログに出るビルド印（どのイメージが動いてるか分かるように）
-BUILD = "watchdog7"
+BUILD = "watchdog8"
 
 
 def load_env(path: Path) -> None:
@@ -76,6 +76,8 @@ NAME = os.environ.get("SRS_NAME", "").strip() or "える-bridge"
 DEFAULT_PRESET = os.environ.get("SRS_DEFAULT_PRESET", "").strip()
 GAIN_DB = _float("SRS_GAIN_DB", 6.0)
 CEILING = _float("SRS_CEILING", 0.708)
+# 既定は deafen（受信を切る）。DAVE のグループから外される環境があるので切替できるようにする。
+SELF_DEAF = os.environ.get("SRS_SELF_DEAF", "1").strip().lower() not in {"0", "false", "no"}
 
 
 def load_state() -> dict:
@@ -291,6 +293,12 @@ class SrsBridge(discord.Client):
                     f" err={type(error).__name__ if error else '-'}"
                 )
             line += f" sent={self._packets_sent} udp_err={self._packet_errors}"
+            state = getattr(voice, "_connection", None)
+            if state is not None:
+                line += (
+                    f" dave={getattr(state, 'dave_protocol_version', 0)}"
+                    f"/{'ready' if getattr(state, 'can_encrypt', False) else 'wait'}"
+                )
         print(line, flush=True)
 
     def _radios(self) -> list[Radio]:
@@ -491,7 +499,7 @@ class SrsBridge(discord.Client):
         last: Exception | None = None
         for _ in range(2):
             try:
-                self.voice = await target.connect(self_deaf=True, timeout=VOICE_TIMEOUT)
+                self.voice = await target.connect(self_deaf=SELF_DEAF, timeout=VOICE_TIMEOUT)
                 break
             except (asyncio.TimeoutError, discord.ClientException) as exc:
                 last = exc
