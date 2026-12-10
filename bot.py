@@ -10,10 +10,12 @@ AudioSource.read() は Discord の音声スレッドから呼ばれるので、M
 from __future__ import annotations
 
 import asyncio
+import faulthandler
 import json
 import math
 import os
 import sys
+import threading
 import time
 import traceback
 from array import array
@@ -34,6 +36,8 @@ Radio = tuple[float, str]
 VOICE_TIMEOUT = 20.0
 # 監視ログの間隔
 WATCHDOG_SECONDS = 5.0
+# 起動ログに出るビルド印（どのイメージが動いてるか分かるように）
+BUILD = "watchdog2"
 
 
 def load_env(path: Path) -> None:
@@ -202,12 +206,14 @@ class SrsBridge(discord.Client):
         self.slots: list[Radio | None] = slots_from_state(self.state) or [None] * SLOTS
         self.audio_frames = 0
         self._logged: dict[str, float] = {}
+        self._loop_tick = time.monotonic()
         self._register_commands()
 
     # ---- 起動 ----------------------------------------------------------
 
     async def setup_hook(self) -> None:
         self._watch = asyncio.create_task(self._watchdog())
+        threading.Thread(target=self._watchdog_thread, name="watchdog", daemon=True).start()
         if GUILD:
             guild = discord.Object(id=GUILD)
             self.tree.copy_global_to(guild=guild)
@@ -227,21 +233,32 @@ class SrsBridge(discord.Client):
     # ---- SRS -----------------------------------------------------------
 
     async def _watchdog(self) -> None:
-        """5 秒ごとに、ループが詰まってないか・無音を送ってないかを見る。"""
+        """0.5 秒ごとにループが回ってる印を付ける。
+
+        実際の出力は別スレッドの監視（`_watchdog_thread`）がやる。
+        ループが詰まると、こちらが止まるので「詰まった」と分かる。
+        """
         while True:
-            started = time.monotonic()
-            await asyncio.sleep(WATCHDOG_SECONDS)
-            lag = time.monotonic() - started - WATCHDOG_SECONDS
-            if lag > 1.0:
-                print(f"[warn] イベントループが {lag:.1f} 秒詰まった", file=sys.stderr, flush=True)
-            if self.voice and self.voice.is_connected():
-                source = self.source
-                print(
-                    f"[audio] read={source.reads if source else 0} errors={source.errors if source else 0} "
-                    f"peak={self.mixer.last_peak} local={self.mixer.local_pending()} "
-                    f"keys={self.mixer.keys()} latency={round(getattr(self.voice, 'latency', 0.0) * 1000)}ms",
-                    flush=True,
+            self._loop_tick = time.monotonic()
+            await asyncio.sleep(0.5)
+
+    def _watchdog_thread(self) -> None:
+        while True:
+            time.sleep(WATCHDOG_SECONDS)
+            source = self.source
+            voice = self.voice
+            line = (
+                f"[audio] loop={time.monotonic() - self._loop_tick:.1f}s ago "
+                f"read={source.reads if source else 0} errors={source.errors if source else 0} "
+                f"peak={self.mixer.last_peak} local={self.mixer.local_pending()} "
+                f"keys={self.mixer.keys()}"
+            )
+            if voice is not None:
+                line += (
+                    f" vc={'on' if voice.is_connected() else 'off'} "
+                    f"lat={round(getattr(voice, 'latency', 0.0) * 1000)}ms"
                 )
+            print(line, flush=True)
 
     def _radios(self) -> list[Radio]:
         """空の枠は詰める。SRS の radio は「受信機の枠」なので順番は問わない。"""
@@ -609,6 +626,7 @@ class SrsBridge(discord.Client):
                 member_voice = getattr(member, "voice", None)
                 flags = [
                     f"再生中={self.voice.is_playing()}",
+                    f"loop={time.monotonic() - self._loop_tick:.1f}s前",
                     f"self_mute={self.voice.self_mute}",
                     f"read={self.source.reads if self.source else 0}",
                     f"読み出しエラー={self.source.errors if self.source else 0}",
@@ -636,6 +654,11 @@ def main() -> None:
     if not TOKEN:
         print("DISCORD_TOKEN がない（.env を見て）", file=sys.stderr)
         raise SystemExit(2)
+    print(f"srs-bridge build={BUILD}")
+    if os.environ.get("SRS_STACKDUMP", "").strip() in {"1", "true", "yes"}:
+        faulthandler.enable()
+        faulthandler.dump_traceback_later(15, repeat=True)
+        print("スタックダンプ有効（15 秒ごとに全スレッドの山を出す）", file=sys.stderr, flush=True)
     loaded = ensure_opus()
     if loaded is None:
         print(

@@ -211,6 +211,7 @@ class Mixer:
                     del self._local[: self._need_bytes]
                 else:
                     chunks.append(bytes(self._need_bytes))
+        # ロックは取り出しまで。ミックスは外でやる（重い処理で他のスレッドを止めない）。
 
         if not chunks:
             return bytes(FRAME_BYTES)
