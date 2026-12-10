@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import bot
 from srs.audio import FRAME_SAMPLES
 from srs.protocol import VoiceFrame
@@ -9,7 +11,10 @@ from srs.protocol import VoiceFrame
 
 class FakeSrs:
     def radios(self):
-        return ((248.22,), "am")
+        return [(248.22, "am")]
+
+    def set_radios(self, radios):
+        self.last = radios
 
 
 class FakeDecoder:
@@ -19,6 +24,28 @@ class FakeDecoder:
     def decode(self, packet: bytes) -> bytes:
         self.packets += 1
         return b"\x01\x00" * FRAME_SAMPLES
+
+
+def frame_for(freq_mhz: float) -> VoiceFrame:
+    return VoiceFrame(
+        frequencies=(freq_mhz * 1e6,),
+        modulations=(0,),
+        encryptions=(0,),
+        unit_id=1,
+        packet_id=1,
+        hops=0,
+        transmission_guid="a" * 22,
+        peer_guid="b" * 22,
+        audio=b"\x00" * 8,
+    )
+
+
+def bridge_with(freqs: list[float]) -> bot.SrsBridge:
+    instance = bot.SrsBridge()
+    instance.srs = FakeSrs()
+    instance.decoder = FakeDecoder()
+    instance.mixer.sync_keys(freqs)
+    return instance
 
 
 def test_commands_are_registered():
@@ -35,44 +62,66 @@ def test_default_name_is_set():
 
 
 def test_frame_for_configured_frequency_reaches_mixer():
-    instance = bot.SrsBridge()
-    instance.srs = FakeSrs()
-    instance.decoder = FakeDecoder()
-    instance.mixer.add_radio(0)
-    frame = VoiceFrame(
-        frequencies=(248_220_000.0,),
-        modulations=(0,),
-        encryptions=(0,),
-        unit_id=1,
-        packet_id=1,
-        hops=0,
-        transmission_guid="a" * 22,
-        peer_guid="b" * 22,
-        audio=b"\x00" * 8,
-    )
+    instance = bridge_with([248.22])
 
-    instance._on_frame(frame)
+    instance._on_frame(frame_for(248.22))
 
-    assert instance.mixer.pending(0) == FRAME_SAMPLES * 2
+    assert instance.mixer.pending(248.22) == FRAME_SAMPLES * 2
 
 
 def test_frame_for_other_frequency_is_ignored():
+    instance = bridge_with([248.22])
+
+    instance._on_frame(frame_for(120.3))
+
+    assert instance.mixer.pending(248.22) == 0
+
+
+def test_two_frequencies_both_get_audio():
+    instance = bridge_with([248.22, 30.0])
+
+    instance._on_frame(frame_for(248.22))
+    instance._on_frame(frame_for(30.0))
+
+    assert instance.mixer.pending(248.22) == FRAME_SAMPLES * 2
+    assert instance.mixer.pending(30.0) == FRAME_SAMPLES * 2
+
+
+def test_slots_compact_when_one_is_empty():
+    instance = bot.SrsBridge()
+    instance.slots = [None, (30.0, "fm")]
+
+    assert instance._radios() == [(30.0, "fm")]
+
+
+def test_radios_label_reads_per_channel_mod():
+    assert bot.radios_label([(248.22, "am"), (30.0, "fm")]) == "248.220 AM / 30.000 FM"
+    assert bot.radios_label([]) == "なし"
+
+
+def test_sync_output_updates_srs_mixer_and_state(tmp_path, monkeypatch):
+    state_file = tmp_path / "state.json"
+    monkeypatch.setattr(bot, "STATE_PATH", state_file)
     instance = bot.SrsBridge()
     instance.srs = FakeSrs()
-    instance.decoder = FakeDecoder()
-    instance.mixer.add_radio(0)
-    frame = VoiceFrame(
-        frequencies=(120_300_000.0,),
-        modulations=(0,),
-        encryptions=(0,),
-        unit_id=1,
-        packet_id=1,
-        hops=0,
-        transmission_guid="a" * 22,
-        peer_guid="b" * 22,
-        audio=b"\x00" * 8,
-    )
+    instance.slots = [(248.22, "am"), (30.0, "fm")]
 
-    instance._on_frame(frame)
+    instance._sync_output()
 
-    assert instance.mixer.pending(0) == 0
+    assert instance.srs.last == [(248.22, "am"), (30.0, "fm")]
+    assert instance.mixer.keys() == [248.22, 30.0]
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["radios"] == [[248.22, "am"], [30.0, "fm"]]
+
+
+def test_sync_output_drops_a_cleared_channel(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot, "STATE_PATH", tmp_path / "state.json")
+    instance = bot.SrsBridge()
+    instance.srs = FakeSrs()
+    instance.mixer.sync_keys([248.22, 30.0])
+    instance.slots = [None, (30.0, "fm")]
+
+    instance._sync_output()
+
+    assert instance.srs.last == [(30.0, "fm")]
+    assert instance.mixer.keys() == [30.0]

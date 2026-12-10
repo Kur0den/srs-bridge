@@ -3,6 +3,11 @@
 接続先はリポジトリに書かず、デプロイ先に置いた presets.yaml から毎回読み直す
 （compose で `/app/presets.yaml` に read-only で mount する想定）。
 壊れたファイルは例外にして、コマンドの返信にそのまま出す。
+
+周波数は 1 つずつ変調を持てる：
+
+    freqs: [248.22, {freq: 30.0, mod: fm}]
+    mod: am            # 素の数値に付く既定
 """
 
 from __future__ import annotations
@@ -13,7 +18,9 @@ from pathlib import Path
 
 import yaml
 
-from .protocol import COALITIONS, MODULATIONS
+from .protocol import COALITIONS
+
+VALID_MODS = ("am", "fm")
 
 
 class PresetError(Exception):
@@ -26,16 +33,20 @@ class Preset:
     host: str
     port: int
     coalition: str
-    freqs: tuple[float, ...]
-    mod: str = "am"
+    radios: tuple[tuple[float, str], ...]
     password: str | None = field(default=None, repr=False)
 
     @property
+    def freqs(self) -> tuple[float, ...]:
+        return tuple(freq for freq, _ in self.radios)
+
+    @property
     def freq_label(self) -> str:
-        return " / ".join(f"{freq:.3f} {self.mod.upper()}" for freq in self.freqs)
+        return " / ".join(f"{freq:.3f} {mod.upper()}" for freq, mod in self.radios)
 
 
 _ALLOWED_KEYS = {"name", "host", "port", "coalition", "freqs", "mod", "password_env"}
+_ALLOWED_RADIO_KEYS = {"freq", "mod"}
 
 
 def _parse_freq(raw: object, where: str) -> float:
@@ -46,6 +57,24 @@ def _parse_freq(raw: object, where: str) -> float:
     if not 0.1 <= value <= 1300.0:
         raise PresetError(f"{where}: 周波数が MHz の範囲外 ({value})")
     return value
+
+
+def _parse_mod(raw: object, where: str) -> str:
+    if raw not in VALID_MODS:
+        raise PresetError(f"{where}: mod は am か fm ({raw!r})")
+    return str(raw)
+
+
+def _parse_radio(raw: object, default_mod: str, where: str) -> tuple[float, str]:
+    """素の数値は既定の mod、`{freq: ..., mod: ...}` はその枠だけ別の mod。"""
+    if isinstance(raw, dict):
+        unknown = set(raw) - _ALLOWED_RADIO_KEYS
+        if unknown:
+            raise PresetError(f"{where}: 知らないキー {', '.join(sorted(unknown))}")
+        if "freq" not in raw:
+            raise PresetError(f"{where}: freq が無い")
+        return _parse_freq(raw["freq"], where), _parse_mod(raw.get("mod", default_mod), where)
+    return _parse_freq(raw, where), default_mod
 
 
 def _parse_entry(entry: object, index: int) -> Preset:
@@ -73,16 +102,17 @@ def _parse_entry(entry: object, index: int) -> Preset:
     if coalition not in COALITIONS:
         raise PresetError(f"{name}: coalition は {'/'.join(COALITIONS)} のどれか")
 
-    mod = entry.get("mod", "am")
-    if mod not in MODULATIONS or mod in {"disabled", "intercom"}:
-        raise PresetError(f"{name}: mod は am か fm")
+    default_mod = _parse_mod(entry.get("mod", "am"), name)
 
     raw_freqs = entry.get("freqs")
     if not isinstance(raw_freqs, list) or not raw_freqs:
         raise PresetError(f"{name}: freqs が空")
     if len(raw_freqs) > 2:
         raise PresetError(f"{name}: freqs は 2 つまで")
-    freqs = tuple(_parse_freq(value, f"{name}.freqs[{i}]") for i, value in enumerate(raw_freqs))
+    radios = tuple(
+        _parse_radio(value, default_mod, f"{name}.freqs[{i}]")
+        for i, value in enumerate(raw_freqs)
+    )
 
     password = None
     password_env = entry.get("password_env")
@@ -98,8 +128,7 @@ def _parse_entry(entry: object, index: int) -> Preset:
         host=host.strip(),
         port=port,
         coalition=coalition,
-        freqs=freqs,
-        mod=mod,
+        radios=radios,
         password=password,
     )
 

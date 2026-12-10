@@ -101,7 +101,7 @@ def test_connects_and_receives_frames():
         server.port,
         name="test-bridge",
         coalition="blue",
-        freqs=(248.22,),
+        radios=[(248.22, "am")],
         on_frame=frames.append,
         on_log=lambda message: None,
     )
@@ -124,7 +124,7 @@ def test_connects_and_receives_frames():
 
 
 def test_stop_is_clean():
-    client = SrsClient("127.0.0.1", 1, name="nobody", freqs=(248.22,))
+    client = SrsClient("127.0.0.1", 1, name="nobody", radios=[(248.22, "am")])
     client.start()
     client.stop()
 

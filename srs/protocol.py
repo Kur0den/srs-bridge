@@ -183,13 +183,17 @@ def build_client(
     }
 
 
-def build_radios(freqs: list[float], modulation: str = "am") -> list[dict]:
-    """先頭から freqs を詰めて、残りは DISABLED。必ず MAX_RADIOS 個。"""
-    if len(freqs) > MAX_RADIOS:
+def build_radios(radios: list[tuple[float, str]]) -> list[dict]:
+    """(MHz, mod) を先頭から詰めて、残りは DISABLED。必ず MAX_RADIOS 個。
+
+    SRS の radio は「受信機の枠」でしかないので、ch1 が空なら ch2 が先頭に来ても構わない。
+    変調は 1 枠ごとに違ってよい（AM と FM を同時に聞ける）。
+    """
+    if len(radios) > MAX_RADIOS:
         raise ValueError(f"radios は {MAX_RADIOS} 個まで")
-    radios = [_radio(freq, modulation) for freq in freqs]
-    radios.extend(_radio(None, "disabled") for _ in range(MAX_RADIOS - len(radios)))
-    return radios
+    filled = [_radio(freq, mod) for freq, mod in radios]
+    filled.extend(_radio(None, "disabled") for _ in range(MAX_RADIOS - len(filled)))
+    return filled
 
 
 def _message(payload: dict) -> bytes:
@@ -197,22 +201,24 @@ def _message(payload: dict) -> bytes:
     return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def build_sync(name: str, guid: str, coalition: str, freqs: list[float], mod: str = "am") -> bytes:
+def build_sync(
+    name: str, guid: str, coalition: str, radios: list[tuple[float, str]]
+) -> bytes:
     return _message(
         {
             "MsgType": "SYNC",
-            "Client": build_client(name, guid, coalition, build_radios(freqs, mod)),
+            "Client": build_client(name, guid, coalition, build_radios(radios)),
         }
     )
 
 
 def build_radio_update(
-    name: str, guid: str, coalition: str, freqs: list[float], mod: str = "am"
+    name: str, guid: str, coalition: str, radios: list[tuple[float, str]]
 ) -> bytes:
     return _message(
         {
             "MsgType": "RADIO_UPDATE",
-            "Client": build_client(name, guid, coalition, build_radios(freqs, mod)),
+            "Client": build_client(name, guid, coalition, build_radios(radios)),
         }
     )
 
@@ -225,14 +231,13 @@ def build_eam_password(
     name: str,
     guid: str,
     coalition: str,
-    freqs: list[float],
+    radios: list[tuple[float, str]],
     password: str,
-    mod: str = "am",
 ) -> bytes:
     return _message(
         {
             "MsgType": "EXTERNAL_AWACS_MODE_PASSWORD",
             "ExternalAWACSModePassword": password,
-            "Client": build_client(name, guid, coalition, build_radios(freqs, mod)),
+            "Client": build_client(name, guid, coalition, build_radios(radios)),
         }
     )

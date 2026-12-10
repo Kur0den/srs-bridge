@@ -123,17 +123,31 @@ class Mixer:
         self._need_bytes = FRAME_SAMPLES * 2
         self._jitter_seconds = jitter_ms / 1000.0
         self._max_bytes = RATE // 1000 * max_buffer_ms * 2
-        self._buffers: dict[int, bytearray] = {}
+        self._buffers: dict[float, bytearray] = {}
         self._lock = threading.Lock()
         self.underruns = 0
 
     # ---- バッファ管理 ------------------------------------------------------
 
-    def add_radio(self, key: int) -> None:
+    def sync_keys(self, keys: list[float]) -> None:
+        """聞く周波数の集合を合わせる（key は MHz）。消えた枠は落とす。"""
+        with self._lock:
+            wanted = set(keys)
+            for key in list(self._buffers):
+                if key not in wanted:
+                    del self._buffers[key]
+            for key in keys:
+                self._buffers.setdefault(key, bytearray())
+
+    def keys(self) -> list[float]:
+        with self._lock:
+            return list(self._buffers)
+
+    def add_radio(self, key: float) -> None:
         with self._lock:
             self._buffers.setdefault(key, bytearray())
 
-    def drop_radio(self, key: int) -> None:
+    def drop_radio(self, key: float) -> None:
         with self._lock:
             self._buffers.pop(key, None)
 

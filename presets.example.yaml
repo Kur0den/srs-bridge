@@ -12,6 +12,7 @@ presets:
     host: srs.example.com
     port: 5002
     coalition: blue
-    freqs: [248.22, 120.3]
+    # 素の数値は mod の既定を使い、{freq, mod} はその枠だけ別の変調になる
+    freqs: [248.22, {freq: 30.0, mod: fm}]
     mod: am
     # password_env: EXAMPLE_EAM_PASSWORD

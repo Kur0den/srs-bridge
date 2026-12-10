@@ -3,11 +3,12 @@
 Discord 側は「指示を受けて VC に入る・抜ける」だけ。SRS 側の受信は `srs.client` が
 別スレッドで回し、デコードした PCM を `srs.audio.Mixer` に積む。
 AudioSource.read() は Discord の音声スレッドから呼ばれるので、Mixer の中でロックする。
+
+周波数は ch1 / ch2 の 2 枠で持つ。枠ごとに AM/FM を選べる（片方だけでもよい）。
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import sys
@@ -18,12 +19,14 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
-from srs.audio import FRAME_MS, Mixer, OpusError, OpusStream
+from srs.audio import Mixer, OpusError, OpusStream
 from srs.client import SrsClient
-from srs.presets import PresetError, load_presets
-from srs.protocol import MODULATIONS
+from srs.presets import VALID_MODS, PresetError, load_presets
 
 ROOT = Path(__file__).resolve().parent
+
+SLOTS = 2
+Radio = tuple[float, str]
 
 
 def load_env(path: Path) -> None:
@@ -72,6 +75,31 @@ def load_state() -> dict:
         return {}
 
 
+def slots_from_state(state: dict) -> list[Radio | None] | None:
+    """state.json の radios を 2 枠に戻す。形が変なら None（プリセット既定を使う）。"""
+    raw = state.get("radios")
+    if not isinstance(raw, list):
+        return None
+    slots: list[Radio | None] = [None] * SLOTS
+    for index, item in enumerate(raw[:SLOTS]):
+        if not isinstance(item, list) or len(item) != 2:
+            continue
+        try:
+            slots[index] = (float(item[0]), str(item[1]))
+        except (TypeError, ValueError):
+            return None
+    return slots
+
+
+def radio_label(radio: Radio) -> str:
+    freq, mod = radio
+    return f"{freq:.3f} {mod.upper()}"
+
+
+def radios_label(radios: list[Radio]) -> str:
+    return " / ".join(radio_label(radio) for radio in radios) or "なし"
+
+
 class RadioAudioSource(discord.AudioSource):
     """Mixer から 20 ms ずつ引くだけ。終わらない（VC に居る間は回し続ける）。"""
 
@@ -104,6 +132,7 @@ class SrsBridge(discord.Client):
         self.srs: SrsClient | None = None
         self.voice: discord.VoiceClient | None = None
         self.state = load_state()
+        self.slots: list[Radio | None] = slots_from_state(self.state) or [None] * SLOTS
         self._register_commands()
 
     # ---- 起動 ----------------------------------------------------------
@@ -120,9 +149,16 @@ class SrsBridge(discord.Client):
         print(f"login: {self.user} ({self.user.id})")
         preset = self.state.get("preset") or DEFAULT_PRESET
         if preset:
-            self._connect_preset(preset, self.state.get("freqs") or None)
+            try:
+                self._connect_preset(preset)
+            except Exception:
+                traceback.print_exc()
 
     # ---- SRS -----------------------------------------------------------
+
+    def _radios(self) -> list[Radio]:
+        """空の枠は詰める。SRS の radio は「受信機の枠」なので順番は問わない。"""
+        return [radio for radio in self.slots if radio is not None]
 
     def _ensure_decoder(self) -> bool:
         if self.decoder is not None:
@@ -142,12 +178,25 @@ class SrsBridge(discord.Client):
             pcm = decoder.decode(frame.audio)
         except OpusError:
             return
-        freqs, _ = self.srs.radios() if self.srs else ((), "am")
-        for slot, configured in enumerate(freqs):
-            if any(abs(frame_freq / 1e6 - configured) < 0.001 for frame_freq in frame.frequencies):
-                self.mixer.push(slot, pcm)
+        tuned = self.mixer.keys()
+        for frame_freq in frame.frequencies:
+            frame_mhz = frame_freq / 1e6
+            for configured in tuned:
+                if abs(frame_mhz - configured) < 0.001:
+                    self.mixer.push(configured, pcm)
 
-    def _connect_preset(self, preset_name: str, freqs_override: list[float] | None = None) -> str:
+    def _sync_output(self) -> None:
+        radios = self._radios()
+        self.mixer.sync_keys([freq for freq, _ in radios])
+        if self.srs is not None:
+            try:
+                self.srs.set_radios(radios)
+            except Exception:
+                traceback.print_exc()
+        self.state["radios"] = [list(radio) if radio else None for radio in self.slots]
+        self._save_state()
+
+    def _connect_preset(self, preset_name: str) -> str:
         if not self._ensure_decoder():
             raise RuntimeError("libopus（libopus0）が見つからない")
         presets = load_presets(PRESETS_PATH)
@@ -159,20 +208,19 @@ class SrsBridge(discord.Client):
             self.srs.stop()
             self.srs = None
 
-        freqs = tuple(freqs_override) if freqs_override else preset.freqs
-        self.mixer.clear()
-        for slot in list(range(2)):
-            self.mixer.drop_radio(slot)
-        for slot in range(len(freqs)):
-            self.mixer.add_radio(slot)
+        # 保存してある周波数がプリセットと違っていても、そのまま使う（/tune の結果を尊重）。
+        if not self._radios():
+            self.slots = [tuple(radio) for radio in preset.radios[:SLOTS]]
+            self.slots += [None] * (SLOTS - len(self.slots))
 
+        radios = self._radios()
+        self.mixer.clear()
         client = SrsClient(
             host=preset.host,
             port=preset.port,
             name=NAME,
             coalition=preset.coalition,
-            freqs=freqs,
-            mod=preset.mod,
+            radios=radios,
             password=preset.password,
             on_frame=self._on_frame,
             on_log=lambda message: print(f"[srs] {message}"),
@@ -180,11 +228,10 @@ class SrsBridge(discord.Client):
         client.start()
         self.srs = client
 
-        self.state.update({"preset": preset.name, "freqs": list(freqs), "mod": preset.mod})
+        self.mixer.sync_keys([freq for freq, _ in radios])
+        self.state["preset"] = preset.name
         self._save_state()
-        return f"{preset.name}（{preset.host}:{preset.port}）に繋いだ。{preset.mod.upper()} " + " / ".join(
-            f"{freq:.3f}" for freq in freqs
-        )
+        return f"{preset.name}（{preset.host}:{preset.port}）に繋いだ。{radios_label(radios)}"
 
     def _save_state(self) -> None:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -272,9 +319,8 @@ class SrsBridge(discord.Client):
             self.voice.play(RadioAudioSource(self.mixer))
             self._save_state()
 
-            state = self.srs.snapshot() if self.srs else None
-            if state and state["connected"]:
-                detail = f"SRS: {state['freqs'] and ', '.join(f'{f:.3f}' for f in state['freqs'])} {state['mod'].upper()}"
+            if self.srs is not None and self.srs.connected:
+                detail = f"SRS: {radios_label(self._radios())}"
             else:
                 detail = "SRS はまだ繋がってない（/connect してね）"
             await interaction.response.send_message(f"{target.name} に入った。{detail}")
@@ -290,46 +336,64 @@ class SrsBridge(discord.Client):
             else:
                 await interaction.response.send_message("まだ居ないの", ephemeral=True)
 
-        @tree.command(name="tune", description="聞く周波数を変える（最大 2 つ）")
+        @tree.command(name="tune", description="ch ごとに周波数と変調を決める")
         @app_commands.describe(
-            freq1="MHz（例 248.22）",
-            freq2="2 つめの MHz（省略可）",
-            mod="am か fm（省略すると今のまま）",
+            ch="どちらのチャンネルか",
+            freq="MHz（例 248.22）。省略するとその ch を空ける",
+            mod="am か fm（省略すると今のまま／新規なら am）",
         )
-        @app_commands.choices(mod=[app_commands.Choice(name="AM", value="am"), app_commands.Choice(name="FM", value="fm")])
+        @app_commands.choices(
+            ch=[
+                app_commands.Choice(name="ch1", value=1),
+                app_commands.Choice(name="ch2", value=2),
+            ],
+            mod=[
+                app_commands.Choice(name="AM", value="am"),
+                app_commands.Choice(name="FM", value="fm"),
+            ],
+        )
         async def tune(
             interaction: discord.Interaction,
-            freq1: float,
-            freq2: float | None = None,
+            ch: app_commands.Choice[int],
+            freq: float | None = None,
             mod: app_commands.Choice[str] | None = None,
         ):
             if self.srs is None:
                 await interaction.response.send_message("先に /connect してね", ephemeral=True)
                 return
-            freqs = [freq1] + ([freq2] if freq2 is not None else [])
-            for freq in freqs:
+
+            index = ch.value - 1
+            already = self.slots[index]
+
+            if freq is None:
+                self.slots[index] = None
+            else:
                 if not 0.1 <= freq <= 1300.0:
                     await interaction.response.send_message(f"{freq} は MHz の範囲外", ephemeral=True)
                     return
-            mod_value = (mod.value if mod else self.srs.radios()[1])
-            freqs_now, _ = self.srs.radios()
+                if mod is not None:
+                    mod_value = mod.value
+                elif already is not None:
+                    mod_value = already[1]
+                else:
+                    mod_value = "am"
+                if mod_value not in VALID_MODS:
+                    await interaction.response.send_message(f"mod が変: {mod_value}", ephemeral=True)
+                    return
+                self.slots[index] = (freq, mod_value)
+
             try:
-                self.srs.set_radios(tuple(freqs), mod_value)
+                self._sync_output()
             except Exception as exc:
+                traceback.print_exc()
                 await interaction.response.send_message(f"変えられなかった: {exc}", ephemeral=True)
                 return
 
-            self.mixer.clear()
-            for slot in range(max(len(freqs_now), len(freqs))):
-                self.mixer.drop_radio(slot)
-            for slot in range(len(freqs)):
-                self.mixer.add_radio(slot)
-
-            self.state.update({"freqs": freqs, "mod": mod_value})
-            self._save_state()
-            await interaction.response.send_message(
-                f"{mod_value.upper()} " + " / ".join(f"{freq:.3f}" for freq in freqs) + " を聴いてる"
-            )
+            lines = [
+                f"ch{position} = {radio_label(radio) if radio else '空'}"
+                for position, radio in enumerate(self.slots, start=1)
+            ]
+            await interaction.response.send_message("\n".join(lines))
 
         @tree.command(name="status", description="SRS と VC の状態")
         async def status(interaction: discord.Interaction):
@@ -338,11 +402,10 @@ class SrsBridge(discord.Client):
                 return
             snap = self.srs.snapshot()
             last = "まだ" if snap["last_audio"] is None else f"{int(time.time() - snap['last_audio'])} 秒前"
-            freqs = " / ".join(f"{freq:.3f}" for freq in snap["freqs"]) or "なし"
             lines = [
                 f"**{snap['host']}:{snap['port']}** ({snap['name']})",
                 f"接続: {'OK' if snap['connected'] else '切れてる'} / VoIP: {'OK' if snap['ready'] else '待ち'}",
-                f"周波数: {freqs} {snap['mod'].upper()}",
+                f"周波数: {radios_label(self._radios())}",
                 f"受信: {snap['packets']} パケット / 最後の音: {last}",
                 f"VC: {self.voice.channel.name if self.voice and self.voice.channel else '居ない'}",
             ]
@@ -354,8 +417,6 @@ class SrsBridge(discord.Client):
 def main() -> None:
     if not TOKEN:
         print("DISCORD_TOKEN がない（.env を見て）", file=sys.stderr)
-        raise SystemExit(2)
-    if not MODULATIONS:
         raise SystemExit(2)
     SrsBridge().run(TOKEN, log_handler=None)
 

@@ -34,9 +34,27 @@ def test_loads_valid_file(tmp_path):
     fox3 = presets["fox3"]
     assert fox3.port == 5002
     assert fox3.freqs == (248.22, 120.3)
+    assert fox3.radios == ((248.22, "am"), (120.3, "am"))
     assert fox3.coalition == "blue"
     assert presets["local"].port == 5002  # 既定
     assert presets["local"].coalition == "blue"  # 既定
+    assert presets["local"].radios == ((30.0, "fm"),)
+
+
+def test_each_frequency_can_override_its_mod(tmp_path):
+    path = write(
+        tmp_path,
+        "presets:\n"
+        "  - name: mixed\n"
+        "    host: h\n"
+        "    freqs: [248.22, {freq: 30.0, mod: fm}]\n"
+        "    mod: am\n",
+    )
+
+    preset = load_presets(path)["mixed"]
+
+    assert preset.radios == ((248.22, "am"), (30.0, "fm"))
+    assert preset.freq_label == "248.220 AM / 30.000 FM"
 
 
 def test_hot_reload(tmp_path):

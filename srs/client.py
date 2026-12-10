@@ -29,8 +29,7 @@ class SrsClient:
         port: int,
         name: str,
         coalition: str = "blue",
-        freqs: tuple[float, ...] = (),
-        mod: str = "am",
+        radios: list[tuple[float, str]] | None = None,
         password: str | None = None,
         on_frame: Callable[[protocol.VoiceFrame], None] | None = None,
         on_log: Callable[[str], None] | None = None,
@@ -46,8 +45,7 @@ class SrsClient:
         self.on_log = on_log or (lambda message: None)
 
         self._lock = threading.Lock()
-        self._freqs: tuple[float, ...] = tuple(freqs)
-        self._mod = mod
+        self._radios: list[tuple[float, str]] = list(radios or [])
         self._tcp: socket.socket | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -87,30 +85,27 @@ class SrsClient:
         self.connected = False
         self.ready = False
 
-    def radios(self) -> tuple[tuple[float, ...], str]:
+    def radios(self) -> list[tuple[float, str]]:
         with self._lock:
-            return self._freqs, self._mod
+            return list(self._radios)
 
-    def set_radios(self, freqs: tuple[float, ...], mod: str | None = None) -> None:
+    def set_radios(self, radios: list[tuple[float, str]]) -> None:
         with self._lock:
-            self._freqs = tuple(freqs)
-            if mod:
-                self._mod = mod
-            freqs_now, mod_now = self._freqs, self._mod
+            self._radios = list(radios)
+            current = list(self._radios)
         self._send(
-            protocol.build_radio_update(self.name, self.guid, self.coalition, list(freqs_now), mod_now)
+            protocol.build_radio_update(self.name, self.guid, self.coalition, current)
         )
-        self.on_log(f"周波数を {', '.join(f'{freq:.3f} {mod_now.upper()}' for freq in freqs_now)} に変えた")
+        self.on_log(f"周波数を {', '.join(f'{freq:.3f} {mod.upper()}' for freq, mod in current) or '(なし)'} に変えた")
 
     def snapshot(self) -> dict:
-        freqs, mod = self.radios()
+        radios = self.radios()
         return {
             "host": self.host,
             "port": self.port,
             "name": self.name,
             "coalition": self.coalition,
-            "freqs": freqs,
-            "mod": mod,
+            "radios": radios,
             "connected": self.connected,
             "ready": self.ready,
             "packets": self.packets,
@@ -143,12 +138,12 @@ class SrsClient:
                 break
 
     def _serve(self) -> None:
-        freqs, mod = self.radios()
+        radios = self.radios()
         tcp = socket.create_connection((self.host, self.port), timeout=10.0)
         self._tcp = tcp
         tcp.settimeout(1.0)
         try:
-            tcp.sendall(protocol.build_sync(self.name, self.guid, self.coalition, list(freqs), mod))
+            tcp.sendall(protocol.build_sync(self.name, self.guid, self.coalition, radios))
             self.connected = True
             self.last_error = None
             self.on_log(f"{self.host}:{self.port} に SYNC を送った（{self.name}）")
@@ -206,10 +201,9 @@ class SrsClient:
         settings = message.get("ServerSettings")
         if isinstance(settings, dict) and str(settings.get("EXTERNAL_AWACS_MODE", "")).lower() == "true":
             if self.password:
-                freqs, mod = self.radios()
                 self._send(
                     protocol.build_eam_password(
-                        self.name, self.guid, self.coalition, list(freqs), self.password, mod
+                        self.name, self.guid, self.coalition, self.radios(), self.password
                     )
                 )
                 self.on_log("EAM のパスワードを送った")

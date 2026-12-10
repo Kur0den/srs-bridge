@@ -12,8 +12,20 @@ SRS サーバに「聴くだけのクライアント」として直結するの�
 - `/disconnect` … SRS から切る（VC には残る）
 - `/join [channel]` … VC に入って流し始める（省略すると実行者と同じ VC）
 - `/leave` … VC から抜ける
-- `/tune <freq1> [freq2] [mod]` … 聞く周波数を変える（最大 2 つ、MHz 指定）
+- `/tune <ch> [freq] [mod]` … ch1 / ch2 を 1 つずつ設定する（ch ごとに AM/FM）
 - `/status` … 接続・受信パケット数・最後に音が来た時刻
+
+### 周波数の決め方
+
+`/tune` はチャンネル単位で、もう片方に触らない。
+
+```
+/tune ch1 248.22            # ch1 を 248.220 AM に（ch2 はそのまま）
+/tune ch2 30.0 fm           # ch2 を 30.000 FM に
+/tune ch1                   # freq を省くと ch1 を空ける
+```
+
+AM と FM を同時に聞ける（SRS の radio は枠なので、片方が空なら詰めて送る）。
 
 ## 置き方
 
@@ -32,10 +44,12 @@ presets:
     host: 192.168.0.20
     port: 5002
     coalition: blue      # red | blue（サーバで Coalition security が ON のとき効く）
-    freqs: [248.22, 120.3]
-    mod: am              # am | fm
+    freqs: [248.22, {freq: 30.0, mod: fm}]
+    mod: am              # 素の数値に付く既定
     # password_env: FOX3_EAM_PASSWORD   # サーバが EAM 有効なら .env の変数名を指す
 ```
+
+`freqs` は `248.22` のような数値（`mod` を使う）と `{freq: 30.0, mod: fm}` の混在で書ける。
 
 パスワードの実体は yaml に書かない（リポジトリに残るため）。`.env` に置いて `password_env` から参照する。
 
