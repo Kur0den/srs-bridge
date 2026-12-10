@@ -128,6 +128,7 @@ class Mixer:
         self._lock = threading.Lock()
         self.underruns = 0
         self.last_peak = 0  # 直近フレームの振幅（0 なら無音を送ってる）
+        self.peak = 0  # 前回の問い合わせ以降の最大振幅
 
     # ---- バッファ管理 ------------------------------------------------------
 
@@ -168,6 +169,13 @@ class Mixer:
             overflow = len(self._local) - self._max_bytes
             if overflow > 0:
                 del self._local[:overflow]
+
+    def take_peak(self) -> int:
+        """前回の呼び出し以降の最大振幅を取り出してリセットする。"""
+        with self._lock:
+            peak = self.peak
+            self.peak = 0
+            return peak
 
     def local_pending(self) -> int:
         with self._lock:
@@ -227,6 +235,8 @@ class Mixer:
 
         limited = self.limiter.process(mixed)
         self.last_peak = max((abs(value) for value in limited), default=0)
+        if self.last_peak > self.peak:
+            self.peak = self.last_peak
 
         stereo = array("h", bytes(FRAME_BYTES))
         stereo[0::2] = limited

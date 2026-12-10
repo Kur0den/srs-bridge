@@ -37,7 +37,7 @@ VOICE_TIMEOUT = 20.0
 # 監視ログの間隔
 WATCHDOG_SECONDS = 5.0
 # 起動ログに出るビルド印（どのイメージが動いてるか分かるように）
-BUILD = "watchdog3"
+BUILD = "watchdog4"
 
 
 def load_env(path: Path) -> None:
@@ -264,8 +264,8 @@ class SrsBridge(discord.Client):
         line = (
             f"[audio] loop={time.monotonic() - self._loop_tick:.1f}s ago "
             f"read={source.reads if source else 0} errors={source.errors if source else 0} "
-            f"peak={self.mixer.last_peak} local={self.mixer.local_pending()} "
-            f"keys={self.mixer.keys()}"
+            f"peak_max={self.mixer.take_peak()} frames={self.audio_frames} "
+            f"local={self.mixer.local_pending()} keys={self.mixer.keys()}"
         )
         if voice is not None:
             line += f" vc={'on' if voice.is_connected() else 'off'} lat={_latency_text(voice)}"
@@ -557,16 +557,19 @@ class SrsBridge(discord.Client):
                 await interaction.response.send_message("先に /join してね", ephemeral=True)
                 return
             await interaction.response.defer()
+            self.mixer.take_peak()  # ここから測る
             self.mixer.push_local(test_tone())
             before = self.source.reads if self.source else 0
             await asyncio.sleep(2.2)
             reads = (self.source.reads - before) if self.source else 0
             remaining = self.mixer.local_pending()
+            peak = self.mixer.take_peak()
             await interaction.followup.send(
                 "確認音を鳴らした。\n"
                 f"・Discord が読んだ回数: {reads}（0 なら VC まで届いてない）\n"
                 f"・まだ残ってる: {remaining} バイト（0 なら Discord は受け取ってる）\n"
-                "読みが進んで残り 0 なのに無音なら、ミュートか再生側の問題"
+                f"・ピーク: {peak}（0 なら無音を作ってる）\n"
+                "ピークがあって無音なら、ミュートか再生側の問題"
             )
 
         @tree.command(name="tune", description="ch ごとに周波数と変調を決める")

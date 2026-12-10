@@ -124,6 +124,19 @@ def test_loud_positive_sum_does_not_overflow():
     assert values[0] > 0
 
 
+def test_take_peak_returns_max_since_last_call():
+    mixer = Mixer(gain_db=0.0, ceiling=1.0)
+    mixer.add_radio(0)
+
+    mixer.push(0, tone(1000))
+    mixer.read()
+    assert mixer.take_peak() == 1000
+    assert mixer.take_peak() == 0  # 取り出したらリセット
+
+    mixer.read()  # 無音
+    assert mixer.take_peak() == 0
+
+
 def test_gain_amplifies_quiet_input():
     limiter = GainLimiter(gain_db=6.0, ceiling=0.708)
     out = limiter.process(array("h", [1000]))
