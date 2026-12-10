@@ -37,7 +37,7 @@ VOICE_TIMEOUT = 20.0
 # 監視ログの間隔
 WATCHDOG_SECONDS = 5.0
 # 起動ログに出るビルド印（どのイメージが動いてるか分かるように）
-BUILD = "watchdog4"
+BUILD = "watchdog5"
 
 
 def load_env(path: Path) -> None:
@@ -212,6 +212,8 @@ class SrsBridge(discord.Client):
         self.state = load_state()
         self.slots: list[Radio | None] = slots_from_state(self.state) or [None] * SLOTS
         self.audio_frames = 0
+        self._packets_sent = 0
+        self._packet_errors = 0
         self._logged: dict[str, float] = {}
         self._loop_tick = time.monotonic()
         self._register_commands()
@@ -276,6 +278,7 @@ class SrsBridge(discord.Client):
                     f" playing={voice.is_playing()} loops={getattr(player, 'loops', 0)}"
                     f" err={type(error).__name__ if error else '-'}"
                 )
+            line += f" sent={self._packets_sent} udp_err={self._packet_errors}"
         print(line, flush=True)
 
     def _radios(self) -> list[Radio]:
@@ -408,6 +411,32 @@ class SrsBridge(discord.Client):
             self.voice = None
             await asyncio.sleep(0.75)
 
+    def _watch_udp_send(self) -> None:
+        """UDP 送信の成否を数える。
+
+        discord.py は send_audio_packet で OSError を握りつぶして debug ログだけ残すので、
+        ログを出さない設定だと「送れてるように見えて実は捨ててる」が分からない。
+        """
+        self._packets_sent = 0
+        self._packet_errors = 0
+        voice = self.voice
+        state = getattr(voice, "_connection", None)
+        if state is None or not hasattr(state, "send_packet"):
+            return
+        original = state.send_packet
+
+        def send_packet(packet, _original=original):
+            try:
+                _original(packet)
+            except OSError as exc:
+                self._packet_errors += 1
+                if self._packet_errors <= 5:
+                    print(f"[vc] UDP 送信に失敗: {exc}", file=sys.stderr, flush=True)
+                raise
+            self._packets_sent += 1
+
+        state.send_packet = send_packet
+
     def _on_play_error(self, error: Exception | None) -> None:
         """VoiceClient.play(after=...) は再生が止まったときだけ呼ばれる。
 
@@ -454,6 +483,7 @@ class SrsBridge(discord.Client):
             self.voice.stop()
         self.source = RadioAudioSource(self.mixer)
         self.voice.play(self.source, after=self._on_play_error)
+        self._watch_udp_send()
         self._save_state()
 
     # ---- コマンド ------------------------------------------------------
