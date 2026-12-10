@@ -9,6 +9,7 @@ AudioSource.read() は Discord の音声スレッドから呼ばれるので、M
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
@@ -27,6 +28,8 @@ ROOT = Path(__file__).resolve().parent
 
 SLOTS = 2
 Radio = tuple[float, str]
+# VC 接続の待ち。既定は 60 秒で、そのあいだ gateway が無言だと TimeoutError になる。
+VOICE_TIMEOUT = 20.0
 
 
 def load_env(path: Path) -> None:
@@ -98,6 +101,10 @@ def radio_label(radio: Radio) -> str:
 
 def radios_label(radios: list[Radio]) -> str:
     return " / ".join(radio_label(radio) for radio in radios) or "なし"
+
+
+class VoiceJoinError(RuntimeError):
+    """VC に入れなかった（兄さんに読ませる理由つき）。"""
 
 
 class RadioAudioSource(discord.AudioSource):
@@ -240,6 +247,72 @@ class SrsBridge(discord.Client):
             data["voice_channel"] = self.voice.channel.id
         STATE_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+    # ---- VC ------------------------------------------------------------
+
+    async def _clear_stale_voice(self, guild) -> None:
+        """Discord 側に残った voice state を消す。
+
+        コンテナを作り直すと、Discord はまだボットが VC に居ると思っていることがある。
+        同じチャンネル・同じ設定で入り直すと「状態が変わっていない」ので
+        VOICE_STATE_UPDATE が来ず、connect が TimeoutError で死ぬ。
+        """
+        existing = guild.voice_client
+        if existing is not None:
+            try:
+                await existing.disconnect(force=True)
+            except Exception:
+                traceback.print_exc()
+            self.voice = None
+            await asyncio.sleep(0.3)
+            return
+
+        me = guild.me
+        if me is not None and me.voice is not None:
+            try:
+                await guild.change_voice_state(channel=None)
+            except Exception:
+                traceback.print_exc()
+            self.voice = None
+            await asyncio.sleep(0.75)
+
+    async def _join_voice(self, target) -> None:
+        guild = target.guild
+        me = guild.me
+        if me is not None:
+            permissions = target.permissions_for(me)
+            if not permissions.connect:
+                raise VoiceJoinError("その VC に入る Connect 権限がないの")
+            if not permissions.speak:
+                raise VoiceJoinError("Speak 権限がないと音が出せないの")
+
+        await self._clear_stale_voice(guild)
+
+        last: Exception | None = None
+        for _ in range(2):
+            try:
+                self.voice = await target.connect(self_deaf=True, timeout=VOICE_TIMEOUT)
+                break
+            except (asyncio.TimeoutError, discord.ClientException) as exc:
+                last = exc
+                traceback.print_exc()
+                if self.voice is not None:
+                    try:
+                        await self.voice.disconnect(force=True)
+                    except Exception:
+                        pass
+                    self.voice = None
+                await asyncio.sleep(1.5)
+        if self.voice is None or not self.voice.is_connected():
+            raise VoiceJoinError(
+                f"VC に入れなかった（{type(last).__name__ if last else '不明'}）。"
+                "Connect/Speak 権限、VC が満員でないか、同じボットが別のところから入っていないかを見て"
+            )
+
+        if self.voice.is_playing():
+            self.voice.stop()
+        self.voice.play(RadioAudioSource(self.mixer))
+        self._save_state()
+
     # ---- コマンド ------------------------------------------------------
 
     def _register_commands(self) -> None:
@@ -306,20 +379,16 @@ class SrsBridge(discord.Client):
                 await interaction.followup.send("先に VC に入ってね", ephemeral=True)
                 return
             try:
-                if self.voice and self.voice.is_connected():
-                    if self.voice.channel and self.voice.channel.id != target.id:
-                        await self.voice.move_to(target)
-                else:
-                    self.voice = await target.connect(self_deaf=True)
+                await self._join_voice(target)
+            except VoiceJoinError as exc:
+                await interaction.followup.send(str(exc), ephemeral=True)
+                return
             except Exception as exc:
                 traceback.print_exc()
-                await interaction.followup.send(f"VC に入れなかった: {exc}", ephemeral=True)
+                await interaction.followup.send(
+                    f"VC に入れなかった: {type(exc).__name__}: {exc}", ephemeral=True
+                )
                 return
-
-            if self.voice.is_playing():
-                self.voice.stop()
-            self.voice.play(RadioAudioSource(self.mixer))
-            self._save_state()
 
             if self.srs is not None and self.srs.connected:
                 detail = f"SRS: {radios_label(self._radios())}"

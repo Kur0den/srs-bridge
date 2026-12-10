@@ -92,6 +92,11 @@ uv run python tools/probe.py --preset fox3 --seconds 30
 - 接続は出るのにパケット 0 件 → その周波数で誰も送っていないか、暗号化されているか、coalition が合っていない。
 - `libopus を開けない` → コンテナなら `libopus0` が入っているか（Dockerfile で入る）。手元の Python で試すときは
   `OPUS_LIB=/path/to/libopus.so.0` を指す。
+- `/join` が「VC に入れなかった（TimeoutError）」→ だいたい次のどれか。
+  - ボットに Connect / Speak 権限がない（チャンネルの権限を上書きで外していることが多い）
+  - コンテナを作り直した直後で、Discord 側にまだ古い voice state が残っている
+    （コードは繋ぐ前に `change_voice_state(channel=None)` で消してから 1 回だけ再試行する）
+  - 同じボットが別の場所（別コンテナ・別ホスト）から VC に居る
 
 ## 開発
 
