@@ -197,7 +197,7 @@ class SrsClient:
         except ValueError:
             return
 
-        msg_type = message.get("MsgType")
+        msg_type = protocol.message_name(message.get("MsgType"))
         settings = message.get("ServerSettings")
         if isinstance(settings, dict) and str(settings.get("EXTERNAL_AWACS_MODE", "")).lower() == "true":
             if self.password:

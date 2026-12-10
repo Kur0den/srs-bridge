@@ -77,6 +77,26 @@ def test_dropped_radio_stops_contributing():
     assert out[0] == 800
 
 
+def test_local_push_is_mixed_in():
+    mixer = Mixer(gain_db=0.0, ceiling=1.0)
+    mixer.add_radio(0)
+    mixer.push_local(tone(1000))
+
+    out = stereo_values(mixer.read())
+
+    assert out[0] == 1000
+    assert mixer.local_pending() == 0
+
+
+def test_clear_also_drops_local():
+    mixer = Mixer()
+    mixer.push_local(tone(1000))
+
+    mixer.clear()
+
+    assert mixer.local_pending() == 0
+
+
 def test_gain_amplifies_quiet_input():
     limiter = GainLimiter(gain_db=6.0, ceiling=0.708)
     out = limiter.process(array("h", [1000]))

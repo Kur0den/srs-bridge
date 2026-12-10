@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import sys
 import time
 import traceback
+from array import array
 from pathlib import Path
 
 import discord
@@ -103,6 +105,16 @@ def radios_label(radios: list[Radio]) -> str:
     return " / ".join(radio_label(radio) for radio in radios) or "なし"
 
 
+def test_tone(seconds: float = 1.0, freq: int = 1000, amplitude: int = 6000) -> bytes:
+    """確認用のサイン波（48 kHz モノラル s16le）。"""
+    total = int(48000 * seconds)
+    samples = array(
+        "h",
+        (int(amplitude * math.sin(2 * math.pi * freq * index / 48000)) for index in range(total)),
+    )
+    return samples.tobytes()
+
+
 class VoiceJoinError(RuntimeError):
     """VC に入れなかった（兄さんに読ませる理由つき）。"""
 
@@ -140,6 +152,8 @@ class SrsBridge(discord.Client):
         self.voice: discord.VoiceClient | None = None
         self.state = load_state()
         self.slots: list[Radio | None] = slots_from_state(self.state) or [None] * SLOTS
+        self.audio_frames = 0
+        self._logged: dict[str, float] = {}
         self._register_commands()
 
     # ---- 起動 ----------------------------------------------------------
@@ -177,20 +191,38 @@ class SrsBridge(discord.Client):
             print(f"libopus が無い: {exc}", file=sys.stderr)
             return False
 
+    def _log_throttled(self, key: str, message: str, every: float = 5.0) -> None:
+        now = time.monotonic()
+        if now - self._logged.get(key, 0.0) < every:
+            return
+        self._logged[key] = now
+        print(f"[srs] {message}")
+
     def _on_frame(self, frame) -> None:
         decoder = self.decoder
         if decoder is None or not frame.audio:
             return
         try:
             pcm = decoder.decode(frame.audio)
-        except OpusError:
+        except OpusError as exc:
+            self._log_throttled("decode", f"デコードできない: {exc}")
             return
         tuned = self.mixer.keys()
+        matched = False
         for frame_freq in frame.frequencies:
             frame_mhz = frame_freq / 1e6
             for configured in tuned:
                 if abs(frame_mhz - configured) < 0.001:
                     self.mixer.push(configured, pcm)
+                    matched = True
+        if not matched:
+            incoming = ", ".join(f"{freq / 1e6:.3f}" for freq in frame.frequencies) or "?"
+            listening = ", ".join(f"{freq:.3f}" for freq in tuned) or "なし"
+            self._log_throttled("unmatched", f"周波数が合わないので捨てた: {incoming}（聞いてるのは {listening}）")
+            return
+        self.audio_frames += 1
+        if self.audio_frames == 1:
+            print(f"[srs] 音声が届いた: {frame.frequency_mhz:.3f} {frame.modulation_name()}")
 
     def _sync_output(self) -> None:
         radios = self._radios()
@@ -408,6 +440,14 @@ class SrsBridge(discord.Client):
             else:
                 await interaction.followup.send("まだ居ないの", ephemeral=True)
 
+        @tree.command(name="test", description="確認音を 1 秒鳴らす（SRS と関係なく音が出るか）")
+        async def play_test_tone(interaction: discord.Interaction):
+            if not (self.voice and self.voice.is_connected()):
+                await interaction.response.send_message("先に /join してね", ephemeral=True)
+                return
+            self.mixer.push_local(test_tone())
+            await interaction.response.send_message("1 秒だけ確認音を鳴らすの。聞こえたら Discord 側は生きてる")
+
         @tree.command(name="tune", description="ch ごとに周波数と変調を決める")
         @app_commands.describe(
             ch="どちらのチャンネルか",
@@ -475,11 +515,13 @@ class SrsBridge(discord.Client):
                 return
             snap = self.srs.snapshot()
             last = "まだ" if snap["last_audio"] is None else f"{int(time.time() - snap['last_audio'])} 秒前"
+            buffered = sum(self.mixer.pending(freq) for freq in self.mixer.keys()) // 96
             lines = [
                 f"**{snap['host']}:{snap['port']}** ({snap['name']})",
                 f"接続: {'OK' if snap['connected'] else '切れてる'} / VoIP: {'OK' if snap['ready'] else '待ち'}",
                 f"周波数: {radios_label(self._radios())}",
-                f"受信: {snap['packets']} パケット / 最後の音: {last}",
+                f"受信: {snap['packets']} パケット / 再生: {self.audio_frames} / 最後の音: {last}",
+                f"バッファ: {buffered} ms / 取りこぼし {self.mixer.underruns}",
                 f"VC: {self.voice.channel.name if self.voice and self.voice.channel else '居ない'}",
             ]
             if snap["error"]:

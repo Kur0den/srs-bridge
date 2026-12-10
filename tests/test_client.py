@@ -62,8 +62,9 @@ class FakeSrs:
                     message = json.loads(line)
                     if self.sync is None:
                         self.sync = message
+                        # 本物のサーバと同じく MsgType は数値（2 = SYNC）
                         reply = {
-                            "MsgType": "SYNC",
+                            "MsgType": 2,
                             "Version": "3.0.0.0",
                             "ServerSettings": {"EXTERNAL_AWACS_MODE": "False"},
                         }
@@ -116,7 +117,7 @@ def test_connects_and_receives_frames():
         server.close()
 
     assert server.sync is not None
-    assert server.sync["MsgType"] == "SYNC"
+    assert server.sync["MsgType"] == 2  # 数値で送れている（文字列だとサーバが捨てる）
     assert server.sync["Client"]["RadioInfo"]["radios"][0]["freq"] == 248_220_000.0
     assert snap["connected"] is True
     assert snap["ready"] is True

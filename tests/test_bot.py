@@ -53,7 +53,16 @@ def test_commands_are_registered():
 
     names = {command.name for command in instance.tree.get_commands()}
 
-    assert names == {"presets", "connect", "disconnect", "join", "leave", "tune", "status"}
+    assert names == {
+        "presets",
+        "connect",
+        "disconnect",
+        "join",
+        "leave",
+        "test",
+        "tune",
+        "status",
+    }
 
 
 def test_default_name_is_set():

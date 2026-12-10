@@ -37,6 +37,36 @@ MODULATIONS = {
 MODULATION_NAMES = {value: key for key, value in MODULATIONS.items()}
 COALITIONS = {"red": 1, "blue": 2}
 
+# NetworkMessage.MessageType は C# の enum で、System.Text.Json は既定で**数値**で書き出す。
+# 文字列で送るとサーバ側のデシリアライズが失敗して、メッセージが黙って捨てられる
+# （クライアント一覧に出ない = SYNC が届いていない）。
+MESSAGE_TYPES = {
+    "UPDATE": 0,
+    "PING": 1,
+    "SYNC": 2,
+    "RADIO_UPDATE": 3,
+    "SERVER_SETTINGS": 4,
+    "CLIENT_DISCONNECT": 5,
+    "VERSION_MISMATCH": 6,
+    "EXTERNAL_AWACS_MODE_PASSWORD": 7,
+    "EXTERNAL_AWACS_MODE_DISCONNECT": 8,
+    "GATEWAY_CLIENT_FULL_UPDATE": 9,
+    "GATEWAY_CLIENT_METADATA_UPDATE": 10,
+    "GATEWAY_CLIENT_DISCONNECT": 11,
+}
+MESSAGE_NAMES = {value: name for name, value in MESSAGE_TYPES.items()}
+
+
+def message_name(raw: object) -> str:
+    """サーバから来た MsgType（数値）を名前にする。文字列でもそのまま通す。"""
+    if isinstance(raw, bool):
+        return str(raw)
+    if isinstance(raw, int):
+        return MESSAGE_NAMES.get(raw, str(raw))
+    if isinstance(raw, str):
+        return raw
+    return str(raw)
+
 
 def new_guid() -> str:
     """SRS の GUID は 22 文字の ASCII。uuid4 を base64 にして詰め物を落とすと丁度 22。"""
@@ -197,6 +227,7 @@ def build_radios(radios: list[tuple[float, str]]) -> list[dict]:
 
 
 def _message(payload: dict) -> bytes:
+    payload["MsgType"] = MESSAGE_TYPES[payload["MsgType"]]
     payload["Version"] = PROTOCOL_VERSION
     return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
 

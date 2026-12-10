@@ -15,7 +15,8 @@ def parse(payload: bytes) -> dict:
 def test_sync_has_required_shape():
     message = parse(protocol.build_sync("える-bridge", "A" * 22, "blue", [(248.22, "am")]))
 
-    assert message["MsgType"] == "SYNC"
+    assert message["MsgType"] == protocol.MESSAGE_TYPES["SYNC"]
+    assert isinstance(message["MsgType"], int)  # 文字列だとサーバが黙って捨てる
     assert message["Version"] == protocol.PROTOCOL_VERSION
 
     client = message["Client"]
@@ -36,7 +37,8 @@ def test_each_radio_keeps_its_own_modulation():
     )
     radios = message["Client"]["RadioInfo"]["radios"]
 
-    assert message["MsgType"] == "RADIO_UPDATE"
+    assert message["MsgType"] == protocol.MESSAGE_TYPES["RADIO_UPDATE"]
+    assert isinstance(message["MsgType"], int)
     assert message["Client"]["Coalition"] == 1  # red
     assert radios[0]["freq"] == 248_220_000.0
     assert radios[0]["modulation"] == protocol.MODULATIONS["am"]
@@ -54,9 +56,17 @@ def test_empty_radio_list_turns_everything_off():
 
 def test_ping_and_eam_password():
     ping = parse(protocol.build_ping())
-    assert ping["MsgType"] == "PING"
+    assert ping["MsgType"] == protocol.MESSAGE_TYPES["PING"]
+    assert isinstance(ping["MsgType"], int)
 
     eam = parse(protocol.build_eam_password("b", "C" * 22, "blue", [(248.22, "am")], "hunter2"))
-    assert eam["MsgType"] == "EXTERNAL_AWACS_MODE_PASSWORD"
+    assert eam["MsgType"] == protocol.MESSAGE_TYPES["EXTERNAL_AWACS_MODE_PASSWORD"]
     assert eam["ExternalAWACSModePassword"] == "hunter2"
     assert len(eam["Client"]["RadioInfo"]["radios"]) == protocol.MAX_RADIOS
+
+
+def test_message_name_accepts_numbers_and_strings():
+    assert protocol.message_name(2) == "SYNC"
+    assert protocol.message_name(6) == "VERSION_MISMATCH"
+    assert protocol.message_name("SYNC") == "SYNC"
+    assert protocol.message_name(99) == "99"

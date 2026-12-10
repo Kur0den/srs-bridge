@@ -124,6 +124,7 @@ class Mixer:
         self._jitter_seconds = jitter_ms / 1000.0
         self._max_bytes = RATE // 1000 * max_buffer_ms * 2
         self._buffers: dict[float, bytearray] = {}
+        self._local = bytearray()  # /test の確認音など、SRS 以外から差し込む音
         self._lock = threading.Lock()
         self.underruns = 0
 
@@ -155,6 +156,21 @@ class Mixer:
         with self._lock:
             for buffer in self._buffers.values():
                 buffer.clear()
+            self._local.clear()
+
+    def push_local(self, pcm: bytes) -> None:
+        """SRS とは別枠で積む（/test の確認音）。"""
+        if not pcm:
+            return
+        with self._lock:
+            self._local.extend(pcm)
+            overflow = len(self._local) - self._max_bytes
+            if overflow > 0:
+                del self._local[:overflow]
+
+    def local_pending(self) -> int:
+        with self._lock:
+            return len(self._local)
 
     def push(self, key: int, pcm: bytes) -> None:
         if not pcm:
@@ -188,6 +204,12 @@ class Mixer:
                     chunks.append(bytes(self._need_bytes))
                     if buffer:
                         self.underruns += 1
+            if self._local:
+                if len(self._local) >= self._need_bytes:
+                    chunks.append(bytes(self._local[: self._need_bytes]))
+                    del self._local[: self._need_bytes]
+                else:
+                    chunks.append(bytes(self._need_bytes))
 
         if not chunks:
             return bytes(FRAME_BYTES)
