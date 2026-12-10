@@ -127,3 +127,22 @@ def test_tune_requires_a_connection_first():
 
     assert interaction.response.deferred is False
     assert interaction.response.sent == ["先に /connect してね"]
+
+
+def test_test_command_reports_how_far_the_tone_got(monkeypatch):
+    monkeypatch.setattr(bot.asyncio, "sleep", _no_sleep)
+    bridge = bot.SrsBridge()
+    bridge.voice = types.SimpleNamespace(is_connected=lambda: True)
+    bridge.source = bot.RadioAudioSource(bridge.mixer)
+    interaction = FakeInteraction()
+
+    run(bridge, "test", interaction)
+
+    assert interaction.response.deferred
+    message = interaction.followup.sent[-1]
+    assert "読んだ回数" in message
+    assert "まだ残ってる" in message
+
+
+async def _no_sleep(*_args, **_kwargs) -> None:
+    return None

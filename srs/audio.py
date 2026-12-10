@@ -214,7 +214,9 @@ class Mixer:
         if not chunks:
             return bytes(FRAME_BYTES)
 
-        mixed = array("h", bytes(self._need_bytes))
+        # array('h') に足すと 16bit を超えた瞬間 OverflowError で落ちる（しかも無音で隠れる）。
+        # Python の int で足してからリミッタに渡す。
+        mixed: list[int] = [0] * FRAME_SAMPLES
         for chunk in chunks:
             samples = array("h")
             samples.frombytes(chunk)

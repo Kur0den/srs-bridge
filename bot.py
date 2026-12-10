@@ -124,8 +124,10 @@ class RadioAudioSource(discord.AudioSource):
 
     def __init__(self, mixer: Mixer) -> None:
         self.mixer = mixer
+        self.reads = 0
 
     def read(self) -> bytes:
+        self.reads += 1
         try:
             return self.mixer.read()
         except Exception:
@@ -150,6 +152,7 @@ class SrsBridge(discord.Client):
         self.decoder: OpusStream | None = None
         self.srs: SrsClient | None = None
         self.voice: discord.VoiceClient | None = None
+        self.source: RadioAudioSource | None = None
         self.state = load_state()
         self.slots: list[Radio | None] = slots_from_state(self.state) or [None] * SLOTS
         self.audio_frames = 0
@@ -342,7 +345,8 @@ class SrsBridge(discord.Client):
 
         if self.voice.is_playing():
             self.voice.stop()
-        self.voice.play(RadioAudioSource(self.mixer))
+        self.source = RadioAudioSource(self.mixer)
+        self.voice.play(self.source)
         self._save_state()
 
     # ---- コマンド ------------------------------------------------------
@@ -440,13 +444,23 @@ class SrsBridge(discord.Client):
             else:
                 await interaction.followup.send("まだ居ないの", ephemeral=True)
 
-        @tree.command(name="test", description="確認音を 1 秒鳴らす（SRS と関係なく音が出るか）")
+        @tree.command(name="test", description="確認音を 1 秒鳴らして、届いたところまで見る")
         async def play_test_tone(interaction: discord.Interaction):
             if not (self.voice and self.voice.is_connected()):
                 await interaction.response.send_message("先に /join してね", ephemeral=True)
                 return
+            await interaction.response.defer()
             self.mixer.push_local(test_tone())
-            await interaction.response.send_message("1 秒だけ確認音を鳴らすの。聞こえたら Discord 側は生きてる")
+            before = self.source.reads if self.source else 0
+            await asyncio.sleep(2.2)
+            reads = (self.source.reads - before) if self.source else 0
+            remaining = self.mixer.local_pending()
+            await interaction.followup.send(
+                "確認音を鳴らした。\n"
+                f"・Discord が読んだ回数: {reads}（0 なら VC まで届いてない）\n"
+                f"・まだ残ってる: {remaining} バイト（0 なら Discord は受け取ってる）\n"
+                "読みが進んで残り 0 なのに無音なら、ミュートか再生側の問題"
+            )
 
         @tree.command(name="tune", description="ch ごとに周波数と変調を決める")
         @app_commands.describe(
@@ -516,13 +530,27 @@ class SrsBridge(discord.Client):
             snap = self.srs.snapshot()
             last = "まだ" if snap["last_audio"] is None else f"{int(time.time() - snap['last_audio'])} 秒前"
             buffered = sum(self.mixer.pending(freq) for freq in self.mixer.keys()) // 96
+            state = "居ない"
+            if self.voice and self.voice.is_connected():
+                member = getattr(self.voice.guild, "me", None)
+                member_voice = getattr(member, "voice", None)
+                flags = [
+                    f"再生中={self.voice.is_playing()}",
+                    f"self_mute={self.voice.self_mute}",
+                    f"read={self.source.reads if self.source else 0}",
+                    f"opus={'ok' if discord.opus.is_loaded() else 'なし'}",
+                ]
+                if member_voice is not None:
+                    flags.append(f"サーバーミュート={'ON' if member_voice.mute else 'off'}")
+                    flags.append(f"サーバーdeafen={'ON' if member_voice.deaf else 'off'}")
+                state = f"{self.voice.channel.name} / " + " ".join(flags)
             lines = [
                 f"**{snap['host']}:{snap['port']}** ({snap['name']})",
                 f"接続: {'OK' if snap['connected'] else '切れてる'} / VoIP: {'OK' if snap['ready'] else '待ち'}",
                 f"周波数: {radios_label(self._radios())}",
                 f"受信: {snap['packets']} パケット / 再生: {self.audio_frames} / 最後の音: {last}",
                 f"バッファ: {buffered} ms / 取りこぼし {self.mixer.underruns}",
-                f"VC: {self.voice.channel.name if self.voice and self.voice.channel else '居ない'}",
+                f"VC: {state}",
             ]
             if snap["error"]:
                 lines.append(f"エラー: {snap['error']}")
@@ -533,6 +561,8 @@ def main() -> None:
     if not TOKEN:
         print("DISCORD_TOKEN がない（.env を見て）", file=sys.stderr)
         raise SystemExit(2)
+    if not discord.opus.is_loaded():
+        print("libopus が見つからない（libopus0 を入れて）。音は出ない", file=sys.stderr)
     SrsBridge().run(TOKEN, log_handler=None)
 
 
