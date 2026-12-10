@@ -297,11 +297,13 @@ class SrsBridge(discord.Client):
         @tree.command(name="join", description="VC に入って SRS の音を流す")
         @app_commands.describe(channel="入る VC（省略すると実行者と同じ）")
         async def join(interaction: discord.Interaction, channel: discord.VoiceChannel | None = None):
+            # VC への接続は 3 秒を超えることがあるので、先に受付だけ返す
+            await interaction.response.defer()
             target = channel
             if target is None and interaction.user.voice:
                 target = interaction.user.voice.channel
             if target is None:
-                await interaction.response.send_message("先に VC に入ってね", ephemeral=True)
+                await interaction.followup.send("先に VC に入ってね", ephemeral=True)
                 return
             try:
                 if self.voice and self.voice.is_connected():
@@ -311,7 +313,7 @@ class SrsBridge(discord.Client):
                     self.voice = await target.connect(self_deaf=True)
             except Exception as exc:
                 traceback.print_exc()
-                await interaction.response.send_message(f"VC に入れなかった: {exc}", ephemeral=True)
+                await interaction.followup.send(f"VC に入れなかった: {exc}", ephemeral=True)
                 return
 
             if self.voice.is_playing():
@@ -323,18 +325,19 @@ class SrsBridge(discord.Client):
                 detail = f"SRS: {radios_label(self._radios())}"
             else:
                 detail = "SRS はまだ繋がってない（/connect してね）"
-            await interaction.response.send_message(f"{target.name} に入った。{detail}")
+            await interaction.followup.send(f"{target.name} に入った。{detail}")
 
         @tree.command(name="leave", description="VC から抜ける")
         async def leave(interaction: discord.Interaction):
+            await interaction.response.defer()
             if self.voice and self.voice.is_connected():
                 await self.voice.disconnect()
                 self.voice = None
                 self.mixer.clear()
                 self._save_state()
-                await interaction.response.send_message("抜けた")
+                await interaction.followup.send("抜けた")
             else:
-                await interaction.response.send_message("まだ居ないの", ephemeral=True)
+                await interaction.followup.send("まだ居ないの", ephemeral=True)
 
         @tree.command(name="tune", description="ch ごとに周波数と変調を決める")
         @app_commands.describe(
@@ -362,6 +365,7 @@ class SrsBridge(discord.Client):
                 await interaction.response.send_message("先に /connect してね", ephemeral=True)
                 return
 
+            await interaction.response.defer()
             index = ch.value - 1
             already = self.slots[index]
 
@@ -369,7 +373,7 @@ class SrsBridge(discord.Client):
                 self.slots[index] = None
             else:
                 if not 0.1 <= freq <= 1300.0:
-                    await interaction.response.send_message(f"{freq} は MHz の範囲外", ephemeral=True)
+                    await interaction.followup.send(f"{freq} は MHz の範囲外", ephemeral=True)
                     return
                 if mod is not None:
                     mod_value = mod.value
@@ -378,7 +382,7 @@ class SrsBridge(discord.Client):
                 else:
                     mod_value = "am"
                 if mod_value not in VALID_MODS:
-                    await interaction.response.send_message(f"mod が変: {mod_value}", ephemeral=True)
+                    await interaction.followup.send(f"mod が変: {mod_value}", ephemeral=True)
                     return
                 self.slots[index] = (freq, mod_value)
 
@@ -386,14 +390,14 @@ class SrsBridge(discord.Client):
                 self._sync_output()
             except Exception as exc:
                 traceback.print_exc()
-                await interaction.response.send_message(f"変えられなかった: {exc}", ephemeral=True)
+                await interaction.followup.send(f"変えられなかった: {exc}", ephemeral=True)
                 return
 
             lines = [
                 f"ch{position} = {radio_label(radio) if radio else '空'}"
                 for position, radio in enumerate(self.slots, start=1)
             ]
-            await interaction.response.send_message("\n".join(lines))
+            await interaction.followup.send("\n".join(lines))
 
         @tree.command(name="status", description="SRS と VC の状態")
         async def status(interaction: discord.Interaction):

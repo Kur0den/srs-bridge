@@ -1,0 +1,129 @@
+"""コマンドの受け答え（defer の順番と、ch ごとの設定）。
+
+Discord の「応答がありませんでした」は、3 秒以内に ACK しないか、
+defer したあとに `interaction.response` を触ると出る。ここでその順番を見る。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import types
+
+from discord import app_commands
+
+import bot
+
+
+class FakeResponse:
+    def __init__(self) -> None:
+        self.deferred = False
+        self.sent: list[str] = []
+
+    async def defer(self) -> None:
+        assert not self.deferred and not self.sent, "もう応答済み"
+        self.deferred = True
+
+    async def send_message(self, content: str, ephemeral: bool = False) -> None:
+        assert not self.deferred, "defer したあとに response.send_message は使えない"
+        self.sent.append(content)
+
+
+class FakeFollowup:
+    def __init__(self, response: FakeResponse) -> None:
+        self.response = response
+        self.sent: list[str] = []
+
+    async def send(self, content: str, ephemeral: bool = False) -> None:
+        assert self.response.deferred or self.response.sent, "ACK 前に followup は使えない"
+        self.sent.append(content)
+
+
+class FakeInteraction:
+    def __init__(self, voice=None) -> None:
+        self.response = FakeResponse()
+        self.followup = FakeFollowup(self.response)
+        self.user = types.SimpleNamespace(voice=voice)
+        self.channel = None
+
+
+class FakeSrs:
+    def __init__(self) -> None:
+        self.last: list[tuple[float, str]] = []
+
+    def set_radios(self, radios) -> None:
+        self.last = list(radios)
+
+
+def commands_of(bridge: bot.SrsBridge) -> dict:
+    return {command.name: command for command in bridge.tree.get_commands()}
+
+
+def run(bridge: bot.SrsBridge, name: str, interaction: FakeInteraction, *args):
+    asyncio.run(commands_of(bridge)[name].callback(interaction, *args))
+
+
+def test_join_without_a_voice_channel_defers_then_replies():
+    bridge = bot.SrsBridge()
+    interaction = FakeInteraction()
+
+    run(bridge, "join", interaction)
+
+    assert interaction.response.deferred
+    assert interaction.followup.sent == ["先に VC に入ってね"]
+
+
+def test_leave_when_not_connected_defers_then_replies():
+    bridge = bot.SrsBridge()
+    interaction = FakeInteraction()
+
+    run(bridge, "leave", interaction)
+
+    assert interaction.response.deferred
+    assert interaction.followup.sent == ["まだ居ないの"]
+
+
+def test_tune_sets_one_channel_and_keeps_the_other(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot, "STATE_PATH", tmp_path / "state.json")
+    bridge = bot.SrsBridge()
+    bridge.srs = FakeSrs()
+
+    first = FakeInteraction()
+    run(bridge, "tune", first, app_commands.Choice(name="ch1", value=1), 248.22, None)
+    second = FakeInteraction()
+    run(
+        bridge,
+        "tune",
+        second,
+        app_commands.Choice(name="ch2", value=2),
+        30.0,
+        app_commands.Choice(name="FM", value="fm"),
+    )
+
+    assert bridge.slots == [(248.22, "am"), (30.0, "fm")]
+    assert bridge.srs.last == [(248.22, "am"), (30.0, "fm")]
+    assert "ch1 = 248.220 AM" in second.followup.sent[-1]
+    assert "ch2 = 30.000 FM" in second.followup.sent[-1]
+
+
+def test_tune_without_frequency_clears_that_channel(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot, "STATE_PATH", tmp_path / "state.json")
+    bridge = bot.SrsBridge()
+    bridge.srs = FakeSrs()
+    bridge.slots = [(248.22, "am"), (30.0, "fm")]
+
+    interaction = FakeInteraction()
+    run(bridge, "tune", interaction, app_commands.Choice(name="ch1", value=1), None, None)
+
+    assert bridge.slots == [None, (30.0, "fm")]
+    assert bridge.srs.last == [(30.0, "fm")]
+    assert "ch1 = 空" in interaction.followup.sent[-1]
+
+
+def test_tune_requires_a_connection_first():
+    bridge = bot.SrsBridge()
+    interaction = FakeInteraction()
+
+    run(bridge, "tune", interaction, app_commands.Choice(name="ch1", value=1), 248.22, None)
+
+    assert interaction.response.deferred is False
+    assert interaction.response.sent == ["先に /connect してね"]
