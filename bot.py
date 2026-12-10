@@ -38,7 +38,7 @@ VOICE_TIMEOUT = 20.0
 # 監視ログの間隔
 WATCHDOG_SECONDS = 5.0
 # 起動ログに出るビルド印（どのイメージが動いてるか分かるように）
-BUILD = "watchdog6"
+BUILD = "watchdog7"
 
 
 def load_env(path: Path) -> None:
@@ -458,6 +458,24 @@ class SrsBridge(discord.Client):
             print(f"[vc] 再生が止まった: {type(error).__name__}: {error}", file=sys.stderr)
             traceback.print_exception(type(error), error, error.__traceback__)
 
+    async def _wait_for_dave(self, timeout: float = 15.0) -> bool:
+        """DAVE（E2EE）が ready になるまで待つ。
+
+        ready じゃないまま `play` すると discord.py は**平文**で送る。
+        DAVE のチャンネルは MLS で暗号化された音しか通さないので、平文は捨てられて
+        誰にも聞こえない（Discord 上は発話中に見える）。
+        """
+        voice = self.voice
+        state = getattr(voice, "_connection", None) if voice is not None else None
+        if state is None or getattr(state, "dave_protocol_version", 0) == 0:
+            return True  # DAVE 無しのチャンネル
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if getattr(state, "can_encrypt", False):
+                return True
+            await asyncio.sleep(0.2)
+        return False
+
     async def _join_voice(self, target) -> None:
         guild = target.guild
         me = guild.me
@@ -493,6 +511,15 @@ class SrsBridge(discord.Client):
 
         if self.voice.is_playing():
             self.voice.stop()
+
+        dave_ready = await self._wait_for_dave()
+        if not dave_ready:
+            print(
+                "[vc] DAVE が ready にならない。このまま流すと誰にも聞こえない",
+                file=sys.stderr,
+                flush=True,
+            )
+
         self.source = RadioAudioSource(self.mixer)
         self.voice.play(self.source, after=self._on_play_error)
         self._watch_udp_send()
@@ -502,7 +529,8 @@ class SrsBridge(discord.Client):
         if state is not None:
             print(
                 f"[vc] dave protocol={getattr(state, 'dave_protocol_version', 0)} "
-                f"session={'on' if getattr(state, 'dave_session', None) is not None else 'none'}",
+                f"session={'on' if getattr(state, 'dave_session', None) is not None else 'none'} "
+                f"ready={getattr(state, 'can_encrypt', False)}",
                 flush=True,
             )
 

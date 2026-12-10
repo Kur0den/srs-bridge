@@ -163,5 +163,33 @@ def test_gives_up_with_a_readable_reason(tmp_path, monkeypatch):
         asyncio.run(bridge._join_voice(channel))
 
 
+def _voice_with_dave(protocol: int, encryptable: bool):
+    import types
+
+    state = types.SimpleNamespace(dave_protocol_version=protocol, can_encrypt=encryptable)
+    return types.SimpleNamespace(_connection=state)
+
+
+def test_wait_for_dave_is_instant_without_dave():
+    bridge = make_bridge()
+    bridge.voice = _voice_with_dave(protocol=0, encryptable=False)
+
+    assert asyncio.run(bridge._wait_for_dave()) is True
+
+
+def test_wait_for_dave_is_instant_when_ready():
+    bridge = make_bridge()
+    bridge.voice = _voice_with_dave(protocol=1, encryptable=True)
+
+    assert asyncio.run(bridge._wait_for_dave()) is True
+
+
+def test_wait_for_dave_gives_up_when_never_ready():
+    bridge = make_bridge()
+    bridge.voice = _voice_with_dave(protocol=1, encryptable=False)
+
+    assert asyncio.run(bridge._wait_for_dave(timeout=0)) is False
+
+
 async def _no_sleep(*_args, **_kwargs) -> None:
     return None
