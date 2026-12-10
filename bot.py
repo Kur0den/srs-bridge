@@ -37,7 +37,7 @@ VOICE_TIMEOUT = 20.0
 # 監視ログの間隔
 WATCHDOG_SECONDS = 5.0
 # 起動ログに出るビルド印（どのイメージが動いてるか分かるように）
-BUILD = "watchdog2"
+BUILD = "watchdog3"
 
 
 def load_env(path: Path) -> None:
@@ -156,6 +156,13 @@ def ensure_opus() -> str | None:
     return None
 
 
+def _latency_text(voice) -> str:
+    latency = getattr(voice, "latency", 0.0)
+    if isinstance(latency, (int, float)) and math.isfinite(latency):
+        return f"{latency * 1000:.0f}ms"
+    return "inf"
+
+
 class VoiceJoinError(RuntimeError):
     """VC に入れなかった（兄さんに読ませる理由つき）。"""
 
@@ -245,20 +252,31 @@ class SrsBridge(discord.Client):
     def _watchdog_thread(self) -> None:
         while True:
             time.sleep(WATCHDOG_SECONDS)
-            source = self.source
-            voice = self.voice
-            line = (
-                f"[audio] loop={time.monotonic() - self._loop_tick:.1f}s ago "
-                f"read={source.reads if source else 0} errors={source.errors if source else 0} "
-                f"peak={self.mixer.last_peak} local={self.mixer.local_pending()} "
-                f"keys={self.mixer.keys()}"
-            )
-            if voice is not None:
+            try:
+                self._watchdog_report()
+            except Exception:
+                # 監視が死ぬと何も見えなくなるので、絶対に落とさない
+                traceback.print_exc()
+
+    def _watchdog_report(self) -> None:
+        source = self.source
+        voice = self.voice
+        line = (
+            f"[audio] loop={time.monotonic() - self._loop_tick:.1f}s ago "
+            f"read={source.reads if source else 0} errors={source.errors if source else 0} "
+            f"peak={self.mixer.last_peak} local={self.mixer.local_pending()} "
+            f"keys={self.mixer.keys()}"
+        )
+        if voice is not None:
+            line += f" vc={'on' if voice.is_connected() else 'off'} lat={_latency_text(voice)}"
+            player = getattr(voice, "_player", None)
+            if player is not None:
+                error = getattr(player, "_current_error", None)
                 line += (
-                    f" vc={'on' if voice.is_connected() else 'off'} "
-                    f"lat={round(getattr(voice, 'latency', 0.0) * 1000)}ms"
+                    f" playing={voice.is_playing()} loops={getattr(player, 'loops', 0)}"
+                    f" err={type(error).__name__ if error else '-'}"
                 )
-            print(line, flush=True)
+        print(line, flush=True)
 
     def _radios(self) -> list[Radio]:
         """空の枠は詰める。SRS の radio は「受信機の枠」なので順番は問わない。"""
@@ -631,7 +649,7 @@ class SrsBridge(discord.Client):
                     f"read={self.source.reads if self.source else 0}",
                     f"読み出しエラー={self.source.errors if self.source else 0}",
                     f"opus={'ok' if discord.opus.is_loaded() else 'なし'}",
-                    f"latency={round(getattr(self.voice, 'latency', 0.0) * 1000)}ms",
+                    f"latency={_latency_text(self.voice)}",
                 ]
                 if member_voice is not None:
                     flags.append(f"サーバーミュート={'ON' if member_voice.mute else 'off'}")

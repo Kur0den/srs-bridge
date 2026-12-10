@@ -136,6 +136,14 @@ def test_sync_output_drops_a_cleared_channel(tmp_path, monkeypatch):
     assert instance.mixer.keys() == [30.0]
 
 
+def test_latency_text_handles_infinity():
+    import types as _types
+
+    assert bot._latency_text(_types.SimpleNamespace(latency=float("inf"))) == "inf"
+    assert bot._latency_text(_types.SimpleNamespace(latency=float("nan"))) == "inf"
+    assert bot._latency_text(_types.SimpleNamespace(latency=0.05)) == "50ms"
+
+
 def test_ensure_opus_tries_known_paths(monkeypatch):
     monkeypatch.delenv("OPUS_LIB", raising=False)
     monkeypatch.setattr(bot.discord.opus, "is_loaded", lambda: False)
