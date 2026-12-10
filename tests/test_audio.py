@@ -97,6 +97,33 @@ def test_clear_also_drops_local():
     assert mixer.local_pending() == 0
 
 
+def test_loud_negative_sum_does_not_overflow():
+    # 2ch とも大きな負の値。array('h') に足すと OverflowError で落ちていた（無音になる）。
+    mixer = Mixer(gain_db=0.0, ceiling=1.0)
+    mixer.add_radio(0)
+    mixer.add_radio(1)
+    mixer.push(0, tone(-32000))
+    mixer.push(1, tone(-32000))
+
+    values = stereo_values(mixer.read())
+
+    assert all(-32768 <= value <= 32767 for value in values)
+    assert values[0] < 0  # 無音になっていない
+
+
+def test_loud_positive_sum_does_not_overflow():
+    mixer = Mixer(gain_db=0.0, ceiling=1.0)
+    mixer.add_radio(0)
+    mixer.add_radio(1)
+    mixer.push(0, tone(32000))
+    mixer.push(1, tone(32000))
+
+    values = stereo_values(mixer.read())
+
+    assert all(-32768 <= value <= 32767 for value in values)
+    assert values[0] > 0
+
+
 def test_gain_amplifies_quiet_input():
     limiter = GainLimiter(gain_db=6.0, ceiling=0.708)
     out = limiter.process(array("h", [1000]))

@@ -125,13 +125,21 @@ class RadioAudioSource(discord.AudioSource):
     def __init__(self, mixer: Mixer) -> None:
         self.mixer = mixer
         self.reads = 0
+        self.errors = 0
+        self._last_error_log = 0.0
 
     def read(self) -> bytes:
         self.reads += 1
         try:
             return self.mixer.read()
         except Exception:
-            traceback.print_exc()
+            # 毎フレーム（50 回/秒）トレースバックを出すとログが埋まるので間引く
+            self.errors += 1
+            now = time.monotonic()
+            if self.errors <= 3 or now - self._last_error_log > 5.0:
+                self._last_error_log = now
+                print(f"[audio] 読み出しで失敗（{self.errors} 回目）", file=sys.stderr)
+                traceback.print_exc()
             return bytes(3840)
 
     def is_opus(self) -> bool:
@@ -538,6 +546,7 @@ class SrsBridge(discord.Client):
                     f"再生中={self.voice.is_playing()}",
                     f"self_mute={self.voice.self_mute}",
                     f"read={self.source.reads if self.source else 0}",
+                    f"読み出しエラー={self.source.errors if self.source else 0}",
                     f"opus={'ok' if discord.opus.is_loaded() else 'なし'}",
                 ]
                 if member_voice is not None:
