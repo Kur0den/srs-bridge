@@ -50,24 +50,19 @@ def test_srs_is_silent_when_nothing_is_transmitting():
     assert set(out) == {0}
 
 
-def test_srs_adds_noise_while_transmitting():
-    effect = RadioEffect("srs")
+def test_srs_lifts_quiet_input():
+    band = peak(RadioEffect("band").process(tone(1000, amp=3000)))
+    srs = peak(RadioEffect("srs").process(tone(1000, amp=3000)))
 
-    effect.process(tone(1000, 960))  # 送信
-    tail = effect.process([0] * 960)  # 直後は尾を引く
-
-    assert any(value != 0 for value in tail)
+    assert srs > band  # makeup で持ち上がる
 
 
-def test_srs_noise_stops_after_the_tail():
-    effect = RadioEffect("srs")
-    effect.process(tone(1000, 960))
+def test_srs_compresses_loud_input():
+    band = peak(RadioEffect("band").process(tone(1000, amp=25000)))
+    srs = peak(RadioEffect("srs").process(tone(1000, amp=25000)))
 
-    out = [0] * 960
-    for _ in range(20):  # 300 ms の尾より長く待つ
-        out = effect.process([0] * 960)
-
-    assert set(out) == {0}
+    assert srs < band  # 大きいところは潰れる（密度が出る）
+    assert srs > band * 0.4  # 潰しすぎて消えてはいない
 
 
 def test_output_stays_in_int16_range():

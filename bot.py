@@ -86,7 +86,7 @@ if FX not in FX_MODES:
 FX_LABELS = {
     "off": "off（素の声）",
     "band": "band（270〜4500 Hz のバンドパス）",
-    "srs": "srs（バンドパス + ノイズ）",
+    "srs": "srs（バンドパス + 圧縮）",
 }
 
 
@@ -770,7 +770,7 @@ class SrsBridge(discord.Client):
         @app_commands.describe(mode="off / band / srs（省略すると今のやつを返す）")
         @app_commands.choices(
             mode=[
-                app_commands.Choice(name="srs（バンドパス + ノイズ）", value="srs"),
+                app_commands.Choice(name="srs（バンドパス + 圧縮）", value="srs"),
                 app_commands.Choice(name="band（バンドパスだけ）", value="band"),
                 app_commands.Choice(name="off（素の声）", value="off"),
             ]

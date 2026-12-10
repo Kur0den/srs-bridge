@@ -122,8 +122,7 @@ class Mixer:
         fx: str = "off",
     ) -> None:
         self.limiter = GainLimiter(gain_db, ceiling)
-        # ノイズ床がゲインで持ち上がらないように、逆の倍率を渡す
-        self.effect = RadioEffect(fx, noise_scale=10.0 ** (-float(gain_db) / 20.0))
+        self.effect = RadioEffect(fx)
         self._need_bytes = FRAME_SAMPLES * 2
         self._jitter_seconds = jitter_ms / 1000.0
         self._max_bytes = RATE // 1000 * max_buffer_ms * 2

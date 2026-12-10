@@ -11,7 +11,6 @@ SRS の `DefaultRadioModels.BuildArc210()` の RxEffect は
 from __future__ import annotations
 
 import math
-import random
 
 RATE = 48000
 MODES = ("off", "band", "srs")
@@ -19,12 +18,15 @@ DEFAULT_MODE = "srs"
 
 HPF_HZ = 270.0
 LPF_HZ = 4500.0
-NOISE_DB = -33.0
 INT16_MAX = 32767
-# これ以上の音が来たら「送信中」とみなしてノイズを乗せる（int16 の振幅）
-NOISE_GATE_PEAK = 300
-# 送信が切れてからノイズを止めるまでの尾（ms）
-NOISE_TAIL_MS = 300
+
+# 圧縮（コンプレッサ）。SRS のサイドチェインは 1.18:1 ととても優しいので、
+# 「ラジオっぽく詰まる」あたりまで効かせる。音量が下がりすぎないよう makeup で戻す。
+COMP_THRESHOLD_DB = -20.0
+COMP_RATIO = 3.0
+COMP_ATTACK_MS = 5.0
+COMP_RELEASE_MS = 150.0
+COMP_MAKEUP_DB = 6.0
 
 
 class OnePoleHighPass:
@@ -55,25 +57,39 @@ class OnePoleLowPass:
         return y
 
 
-class NoiseTable:
-    """ガウス雑音を表で持って循環させる（毎サンプル乱数を引かない）。"""
+class Compressor:
+    """素直なフィードフォワードのコンプレッサ。
+
+    しきい値を超えたぶんを ratio で潰し、makeup で持ち上げる。
+    アタックは 10 ms、リリースは 200 ms くらい（声が「詰まって」聞こえるあたり）。
+    """
 
     def __init__(
         self,
-        level_db: float = NOISE_DB,
-        size: int = 4096,
-        seed: int = 20261210,
-        scale: float = 1.0,
+        threshold_db: float = COMP_THRESHOLD_DB,
+        ratio: float = COMP_RATIO,
+        attack_ms: float = COMP_ATTACK_MS,
+        release_ms: float = COMP_RELEASE_MS,
+        makeup_db: float = COMP_MAKEUP_DB,
+        rate: int = RATE,
     ) -> None:
-        amplitude = 10.0 ** (level_db / 20.0) * float(scale)
-        rng = random.Random(seed)
-        self._table = [rng.gauss(0.0, 1.0) * amplitude for _ in range(size)]
-        self._index = 0
+        self.threshold = 10.0 ** (threshold_db / 20.0)
+        self.ratio = max(1.0, ratio)
+        self.attack = 1.0 - math.exp(-1.0 / max(1.0, rate * attack_ms / 1000.0))
+        self.release = 1.0 - math.exp(-1.0 / max(1.0, rate * release_ms / 1000.0))
+        self.makeup = 10.0 ** (makeup_db / 20.0)
+        self.envelope = 0.0
 
-    def next(self) -> float:
-        value = self._table[self._index]
-        self._index = (self._index + 1) % len(self._table)
-        return value
+    def process(self, x: float) -> float:
+        level = abs(x)
+        coeff = self.attack if level > self.envelope else self.release
+        self.envelope += coeff * (level - self.envelope)
+
+        gain = 1.0
+        if self.envelope > self.threshold:
+            # 振幅で (th/env)^(1 - 1/ratio) だけ落とす
+            gain = (self.threshold / self.envelope) ** (1.0 - 1.0 / self.ratio)
+        return x * gain * self.makeup
 
 
 def _clip(value: float) -> int:
@@ -88,14 +104,11 @@ def _clip(value: float) -> int:
 class RadioEffect:
     """モード付きのエフェクト。フィルタの状態はフレームをまたいで保持する。"""
 
-    def __init__(self, mode: str = DEFAULT_MODE, rate: int = RATE, noise_scale: float = 1.0) -> None:
+    def __init__(self, mode: str = DEFAULT_MODE, rate: int = RATE) -> None:
         self.rate = rate
         self._hpf = OnePoleHighPass(HPF_HZ, rate)
         self._lpf = OnePoleLowPass(LPF_HZ, rate)
-        # ノイズはゲインの後ろで -33 dBFS になるように、ゲイン分だけ下げて足す
-        self._noise = NoiseTable(scale=noise_scale)
-        self._tail_frames = max(1, int(NOISE_TAIL_MS / 20))
-        self._tail = 0
+        self._comp = Compressor(rate=rate)
         self.mode = DEFAULT_MODE
         self.set_mode(mode)
 
@@ -111,22 +124,14 @@ class RadioEffect:
 
         hpf = self._hpf
         lpf = self._lpf
-        with_noise = False
-        if self.mode == "srs":
-            # 送信中のときだけノイズを乗せる（無音のときは静かに）。
-            peak = max((abs(sample) for sample in samples), default=0)
-            if peak >= NOISE_GATE_PEAK:
-                self._tail = self._tail_frames
-            with_noise = self._tail > 0
-            if self._tail > 0:
-                self._tail -= 1
+        comp = self._comp
+        compress = self.mode == "srs"
 
-        noise = self._noise
         out: list[int] = []
         append = out.append
         for sample in samples:
             value = lpf.process(hpf.process(sample / 32768.0))
-            if with_noise:
-                value += noise.next()
+            if compress:
+                value = comp.process(value)
             append(_clip(value))
         return out
