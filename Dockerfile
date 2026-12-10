@@ -11,7 +11,8 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && python -c "import davey, discord; print('davey', davey.__version__, 'discord.py', discord.__version__)"
 
 COPY srs ./srs
 COPY bot.py ./

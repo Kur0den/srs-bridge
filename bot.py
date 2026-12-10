@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import faulthandler
 import json
+import logging
 import math
 import os
 import sys
@@ -37,7 +38,7 @@ VOICE_TIMEOUT = 20.0
 # 監視ログの間隔
 WATCHDOG_SECONDS = 5.0
 # 起動ログに出るビルド印（どのイメージが動いてるか分かるように）
-BUILD = "watchdog5"
+BUILD = "watchdog6"
 
 
 def load_env(path: Path) -> None:
@@ -154,6 +155,17 @@ def ensure_opus() -> str | None:
         except Exception:
             continue
     return None
+
+
+def dave_status() -> str:
+    """DAVE（音声の E2EE）が使えるか。使えないと音は Discord に届かない。"""
+    try:
+        import davey  # noqa: PLC0415
+
+        version = getattr(davey, "__version__", "?")
+        return f"davey {version}"
+    except Exception as exc:  # pragma: no cover - 環境依存
+        return f"なし ({type(exc).__name__}: {exc})"
 
 
 def _latency_text(voice) -> str:
@@ -486,6 +498,14 @@ class SrsBridge(discord.Client):
         self._watch_udp_send()
         self._save_state()
 
+        state = getattr(self.voice, "_connection", None)
+        if state is not None:
+            print(
+                f"[vc] dave protocol={getattr(state, 'dave_protocol_version', 0)} "
+                f"session={'on' if getattr(state, 'dave_session', None) is not None else 'none'}",
+                flush=True,
+            )
+
     # ---- コマンド ------------------------------------------------------
 
     def _register_commands(self) -> None:
@@ -706,6 +726,9 @@ def main() -> None:
         print("DISCORD_TOKEN がない（.env を見て）", file=sys.stderr)
         raise SystemExit(2)
     print(f"srs-bridge build={BUILD}")
+    print(f"dave: {dave_status()}")
+    # discord.py の警告（davey が無い等）を黙らせない
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     if os.environ.get("SRS_STACKDUMP", "").strip() in {"1", "true", "yes"}:
         faulthandler.enable()
         faulthandler.dump_traceback_later(15, repeat=True)
