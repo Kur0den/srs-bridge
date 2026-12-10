@@ -1,0 +1,51 @@
+"""TCP 同期メッセージの形。"""
+
+from __future__ import annotations
+
+import json
+
+from srs import protocol
+
+
+def parse(payload: bytes) -> dict:
+    assert payload.endswith(b"\n")
+    return json.loads(payload.decode("utf-8"))
+
+
+def test_sync_has_required_shape():
+    message = parse(protocol.build_sync("える-bridge", "A" * 22, "blue", [248.22], "am"))
+
+    assert message["MsgType"] == "SYNC"
+    assert message["Version"] == protocol.PROTOCOL_VERSION
+
+    client = message["Client"]
+    assert client["ClientGuid"] == "A" * 22
+    assert client["Name"] == "える-bridge"
+    assert client["Coalition"] == 2  # blue
+
+    radios = client["RadioInfo"]["radios"]
+    assert len(radios) == protocol.MAX_RADIOS
+    assert radios[0]["freq"] == 248_220_000.0  # Hz
+    assert radios[0]["modulation"] == protocol.MODULATIONS["am"]
+    assert radios[1]["modulation"] == protocol.MODULATIONS["disabled"]
+
+
+def test_two_frequencies_fill_two_radios():
+    message = parse(protocol.build_radio_update("b", "B" * 22, "red", [248.22, 120.3], "fm"))
+    radios = message["Client"]["RadioInfo"]["radios"]
+
+    assert message["MsgType"] == "RADIO_UPDATE"
+    assert message["Client"]["Coalition"] == 1  # red
+    assert radios[0]["freq"] == 248_220_000.0
+    assert radios[1]["freq"] == 120_300_000.0
+    assert radios[0]["modulation"] == protocol.MODULATIONS["fm"]
+
+
+def test_ping_and_eam_password():
+    ping = parse(protocol.build_ping())
+    assert ping["MsgType"] == "PING"
+
+    eam = parse(protocol.build_eam_password("b", "C" * 22, "blue", [248.22], "hunter2"))
+    assert eam["MsgType"] == "EXTERNAL_AWACS_MODE_PASSWORD"
+    assert eam["ExternalAWACSModePassword"] == "hunter2"
+    assert len(eam["Client"]["RadioInfo"]["radios"]) == protocol.MAX_RADIOS

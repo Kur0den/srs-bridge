@@ -1,0 +1,17 @@
+# 接続先プリセット。デプロイ先で presets.yaml にコピーして編集する。
+# パスワードの実体はここに書かない（password_env で .env の変数名を指す）。
+presets:
+  - name: local
+    host: 127.0.0.1
+    port: 5002
+    coalition: blue
+    freqs: [248.22]
+    mod: am
+
+  - name: example-2freq
+    host: srs.example.com
+    port: 5002
+    coalition: blue
+    freqs: [248.22, 120.3]
+    mod: am
+    # password_env: EXAMPLE_EAM_PASSWORD

@@ -1,0 +1,121 @@
+"""Mixer とリミッタ。libopus が無い環境では Opus まわりだけ飛ばす。"""
+
+from __future__ import annotations
+
+from array import array
+
+import pytest
+
+from srs.audio import FRAME_BYTES, FRAME_SAMPLES, GainLimiter, Mixer, OpusError, OpusStream
+
+
+def tone(value: int, samples: int = FRAME_SAMPLES) -> bytes:
+    return array("h", [value] * samples).tobytes()
+
+
+def stereo_values(payload: bytes) -> list[int]:
+    samples = array("h")
+    samples.frombytes(payload)
+    return list(samples)
+
+
+def test_read_returns_one_discord_frame():
+    mixer = Mixer(gain_db=0.0, ceiling=1.0)
+    mixer.add_radio(0)
+    mixer.push(0, tone(1000))
+
+    out = mixer.read()
+
+    assert len(out) == FRAME_BYTES == 3840
+    values = stereo_values(out)
+    assert values[0] == values[1]  # 左右同じ
+
+
+def test_silence_when_nothing_buffered():
+    mixer = Mixer()
+    mixer.add_radio(0)
+
+    assert mixer.read() == bytes(FRAME_BYTES)
+
+
+def test_two_radios_are_summed():
+    mixer = Mixer(gain_db=0.0, ceiling=1.0)
+    mixer.add_radio(0)
+    mixer.add_radio(1)
+    mixer.push(0, tone(1000))
+    mixer.push(1, tone(500))
+
+    out = stereo_values(mixer.read())
+
+    assert out[0] == 1500
+
+
+def test_short_chunk_is_held_not_dropped():
+    mixer = Mixer(gain_db=0.0, ceiling=1.0)
+    mixer.add_radio(0)
+    mixer.push(0, tone(1000, FRAME_SAMPLES // 2))
+
+    first = stereo_values(mixer.read())
+    assert first[0] == 0  # 足りないので無音
+    assert mixer.pending(0) == FRAME_SAMPLES  # 半分は残っている
+
+    mixer.push(0, tone(1000, FRAME_SAMPLES // 2))
+    second = stereo_values(mixer.read())
+    assert second[0] == 1000
+    assert mixer.pending(0) == 0
+
+
+def test_dropped_radio_stops_contributing():
+    mixer = Mixer(gain_db=0.0, ceiling=1.0)
+    mixer.add_radio(0)
+    mixer.add_radio(1)
+    mixer.push(0, tone(800))
+    mixer.drop_radio(1)
+
+    out = stereo_values(mixer.read())
+
+    assert out[0] == 800
+
+
+def test_gain_amplifies_quiet_input():
+    limiter = GainLimiter(gain_db=6.0, ceiling=0.708)
+    out = limiter.process(array("h", [1000]))
+
+    assert 1900 <= out[0] <= 2100  # +6 dB でおよそ 2 倍
+
+
+def test_limiter_stays_under_ceiling_without_flat_clipping():
+    limiter = GainLimiter(gain_db=0.0, ceiling=0.708)
+    out = limiter.process(array("h", [24000, 32000]))
+
+    ceiling_counts = int(round(0.708 * 32767))
+    assert all(value < ceiling_counts for value in out)  # 天井を越えない＝割らない
+    assert out[0] < out[1]  # 平らに潰れていない（大きい入力ほど大きい）
+
+
+def test_negative_samples_keep_sign():
+    limiter = GainLimiter(gain_db=6.0, ceiling=0.708)
+    out = limiter.process(array("h", [-1000]))
+
+    assert out[0] < 0
+
+
+def test_opus_roundtrip():
+    try:
+        stream = OpusStream()
+    except OpusError as exc:
+        pytest.skip(f"libopus が無い: {exc}")
+
+    try:
+        import opuslib
+
+        encoder = opuslib.Encoder(48000, 1, opuslib.APPLICATION_VOIP)
+        packet = encoder.encode(tone(0, FRAME_SAMPLES), FRAME_SAMPLES)
+        pcm = stream.decode(packet)
+    except Exception as exc:  # pragma: no cover - 環境依存
+        pytest.skip(f"libopus で往復できない: {exc}")
+    finally:
+        stream.close()
+
+    assert len(pcm) > 0
+    assert len(pcm) % 2 == 0

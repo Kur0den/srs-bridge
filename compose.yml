@@ -1,0 +1,10 @@
+services:
+  srs-bridge:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # 接続先。デプロイ先で編集して、コンテナは read-only で読む
+      - ./presets.yaml:/app/presets.yaml:ro
+      # 最後に使ったプリセット・周波数（作り直しても残す）
+      - ./data:/app/data

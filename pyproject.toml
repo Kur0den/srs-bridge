@@ -1,0 +1,18 @@
+[project]
+name = "srs-bridge"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "discord-py[voice]>=2.7.1",
+    "opuslib>=3.0.1",
+    "pyyaml>=6.0.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

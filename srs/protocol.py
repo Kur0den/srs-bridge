@@ -1,0 +1,238 @@
+"""SRS (SimpleRadio Standalone) の UDP 音声パケットと TCP 同期メッセージ。
+
+形は DCS-SimpleRadioStandalone の `Common/Models/UDPVoicePacket.cs` と
+`Common/Network/Client/TCPClientHandler.cs` に合わせてある。ここは純関数だけで、
+ソケットもスレッドも持たない（テストしやすいように）。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import struct
+import uuid
+from dataclasses import dataclass
+
+GUID_LEN = 22
+HEADER_LEN = 6
+FREQ_SEG_LEN = 10
+# UnitId 4B + PacketId 8B + hops 1B + TransmissionGUID 22B + ClientGUID 22B
+FIXED_LEN = 4 + 8 + 1 + GUID_LEN + GUID_LEN
+MIN_FRAME_LEN = HEADER_LEN + FIXED_LEN
+MAX_RADIOS = 11
+
+# サーバ側 UpdaterChecker.MINIMUM_PROTOCOL_VERSION。これより古いと切られる。
+PROTOCOL_VERSION = "1.9.0.0"
+
+MODULATIONS = {
+    "am": 0,
+    "fm": 1,
+    "intercom": 2,
+    "disabled": 3,
+    "havequick": 4,
+    "satcom": 5,
+    "mids": 6,
+    "sincgars": 7,
+}
+MODULATION_NAMES = {value: key for key, value in MODULATIONS.items()}
+COALITIONS = {"red": 1, "blue": 2}
+
+
+def new_guid() -> str:
+    """SRS の GUID は 22 文字の ASCII。uuid4 を base64 にして詰め物を落とすと丁度 22。"""
+    return base64.b64encode(uuid.uuid4().bytes).decode("ascii").rstrip("=")
+
+
+@dataclass(frozen=True)
+class VoiceFrame:
+    frequencies: tuple[float, ...]
+    modulations: tuple[int, ...]
+    encryptions: tuple[int, ...]
+    unit_id: int
+    packet_id: int
+    hops: int
+    transmission_guid: str
+    peer_guid: str
+    audio: bytes
+
+    @property
+    def frequency_mhz(self) -> float:
+        return self.frequencies[0] / 1e6 if self.frequencies else 0.0
+
+    def modulation_name(self) -> str:
+        first = self.modulations[0] if self.modulations else MODULATIONS["am"]
+        return MODULATION_NAMES.get(first, str(first))
+
+
+def decode_voice_frame(data: bytes) -> VoiceFrame | None:
+    """UDP パケットを分解する。ping 応答・壊れたものは None。"""
+    if len(data) <= GUID_LEN or len(data) < MIN_FRAME_LEN:
+        return None
+
+    total, audio_len, freq_len = struct.unpack_from("<HHH", data, 0)
+    if freq_len % FREQ_SEG_LEN:
+        return None
+    if total < MIN_FRAME_LEN or total > len(data):
+        return None
+    if HEADER_LEN + audio_len + freq_len + FIXED_LEN > total:
+        return None
+
+    offset = HEADER_LEN
+    audio = data[offset:offset + audio_len]
+    offset += audio_len
+
+    frequencies: list[float] = []
+    modulations: list[int] = []
+    encryptions: list[int] = []
+    for _ in range(freq_len // FREQ_SEG_LEN):
+        freq, modulation, encryption = struct.unpack_from("<dBB", data, offset)
+        offset += FREQ_SEG_LEN
+        frequencies.append(freq)
+        modulations.append(modulation)
+        encryptions.append(encryption)
+
+    unit_id = struct.unpack_from("<I", data, offset)[0]
+    packet_id = struct.unpack_from("<Q", data, offset + 4)[0]
+    hops = data[offset + 12] if offset + 12 < total else 0
+
+    return VoiceFrame(
+        frequencies=tuple(frequencies),
+        modulations=tuple(modulations),
+        encryptions=tuple(encryptions),
+        unit_id=unit_id,
+        packet_id=packet_id,
+        hops=hops,
+        transmission_guid=data[total - GUID_LEN * 2:total - GUID_LEN].decode("ascii", "replace"),
+        peer_guid=data[total - GUID_LEN:total].decode("ascii", "replace"),
+        audio=audio,
+    )
+
+
+def encode_voice_frame(
+    audio: bytes,
+    frequencies: list[float],
+    modulation: int = 0,
+    encryption: int = 0,
+    unit_id: int = 1,
+    packet_id: int = 1,
+    guid: str = "0" * GUID_LEN,
+    transmission_guid: str | None = None,
+    hops: int = 0,
+) -> bytes:
+    """テストと probe 用。frequencies は Hz。"""
+    transmission_guid = transmission_guid or guid
+    freq_part = b"".join(
+        struct.pack("<dBB", float(freq), modulation, encryption) for freq in frequencies
+    )
+    total = HEADER_LEN + len(audio) + len(freq_part) + FIXED_LEN
+    return b"".join(
+        [
+            struct.pack("<HHH", total, len(audio), len(freq_part)),
+            audio,
+            freq_part,
+            struct.pack("<IQ", unit_id, packet_id),
+            bytes([hops]),
+            transmission_guid.encode("ascii"),
+            guid.encode("ascii"),
+        ]
+    )
+
+
+# ---- TCP 同期（1 行 1 JSON） -------------------------------------------------
+
+
+def hz(freq_mhz: float) -> float:
+    """MHz → Hz。SRS は double の Hz で持っている。"""
+    return round(float(freq_mhz) * 1_000_000, 3)
+
+
+def _radio(freq_mhz: float | None, modulation: str) -> dict:
+    modulation_value = MODULATIONS[modulation]
+    return {
+        "enc": False,
+        "encKey": 0,
+        "freq": hz(freq_mhz) if freq_mhz is not None else 1.0,
+        "modulation": modulation_value,
+        "retransmit": False,
+        "secFreq": 1.0,
+        "Model": "srsbridge",
+        "Name": "srsbridge",
+    }
+
+
+def build_client(
+    name: str,
+    guid: str,
+    coalition: str,
+    radios: list[dict],
+) -> dict:
+    return {
+        "ClientGuid": guid,
+        "Name": name,
+        "Coalition": COALITIONS[coalition],
+        "Seat": 0,
+        "AllowRecord": True,
+        "LatLngPosition": {"lat": 0.0, "lng": 0.0, "alt": 0.0},
+        "RadioInfo": {
+            "ambient": {"abType": "", "vol": 0.0},
+            "iff": {},
+            "radios": radios,
+            "unit": "",
+            "unitId": 0,
+        },
+    }
+
+
+def build_radios(freqs: list[float], modulation: str = "am") -> list[dict]:
+    """先頭から freqs を詰めて、残りは DISABLED。必ず MAX_RADIOS 個。"""
+    if len(freqs) > MAX_RADIOS:
+        raise ValueError(f"radios は {MAX_RADIOS} 個まで")
+    radios = [_radio(freq, modulation) for freq in freqs]
+    radios.extend(_radio(None, "disabled") for _ in range(MAX_RADIOS - len(radios)))
+    return radios
+
+
+def _message(payload: dict) -> bytes:
+    payload["Version"] = PROTOCOL_VERSION
+    return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def build_sync(name: str, guid: str, coalition: str, freqs: list[float], mod: str = "am") -> bytes:
+    return _message(
+        {
+            "MsgType": "SYNC",
+            "Client": build_client(name, guid, coalition, build_radios(freqs, mod)),
+        }
+    )
+
+
+def build_radio_update(
+    name: str, guid: str, coalition: str, freqs: list[float], mod: str = "am"
+) -> bytes:
+    return _message(
+        {
+            "MsgType": "RADIO_UPDATE",
+            "Client": build_client(name, guid, coalition, build_radios(freqs, mod)),
+        }
+    )
+
+
+def build_ping() -> bytes:
+    return _message({"MsgType": "PING"})
+
+
+def build_eam_password(
+    name: str,
+    guid: str,
+    coalition: str,
+    freqs: list[float],
+    password: str,
+    mod: str = "am",
+) -> bytes:
+    return _message(
+        {
+            "MsgType": "EXTERNAL_AWACS_MODE_PASSWORD",
+            "ExternalAWACSModePassword": password,
+            "Client": build_client(name, guid, coalition, build_radios(freqs, mod)),
+        }
+    )
