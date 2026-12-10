@@ -1,11 +1,12 @@
 **100% AI slop**
 
-# srs-bridge
+# SRS-BridgeChan
 
 SRS（DCS のラジオ）で流れている音声を、Discord の VC に流すボット。
 
 SRS サーバに「聴くだけのクライアント」として直結するので、ゲーム PC も仮想オーディオケーブルも要らない。
 ゲーム PC で DCS を飛ばしている間、Linux コンテナ 1 個がその周波数を聴いて Discord に中継する。
+SRS のクライアント名は既定で `SRS-BridgeChan`（`.env` の `SRS_NAME` で変えられる）。
 
 ## できること
 
@@ -130,3 +131,15 @@ PYTHONPATH= uv run python bot.py
 ```
 
 `requirements.txt` は `uv export --no-hashes --no-emit-project -o requirements.txt` で作る（手で編集しない）。
+
+### DAVE（音声 E2EE）について
+
+Discord は DAVE 対応の VC で MLS 暗号化された音しか通さない。discord.py 2.7.1 は
+`process_welcome` / `process_commit` のあとの `prepare_transition()` と、op 22 での
+`execute_transition()` を davey に投げていないため、そのままだと `dave_session.ready` が
+False のまま平文を送ってしまい、**VC には居るのに誰にも聞こえない**。
+`bot.py::patch_dave_transitions()` でその 2 つを補っている（上流が直れば不要）。
+
+## License
+
+MIT。`LICENSE` を見てください。

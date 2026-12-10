@@ -13,7 +13,7 @@ def parse(payload: bytes) -> dict:
 
 
 def test_sync_has_required_shape():
-    message = parse(protocol.build_sync("える-bridge", "A" * 22, "blue", [(248.22, "am")]))
+    message = parse(protocol.build_sync("SRS-BridgeChan", "A" * 22, "blue", [(248.22, "am")]))
 
     assert message["MsgType"] == protocol.MESSAGE_TYPES["SYNC"]
     assert isinstance(message["MsgType"], int)  # 文字列だとサーバが黙って捨てる
@@ -21,7 +21,7 @@ def test_sync_has_required_shape():
 
     client = message["Client"]
     assert client["ClientGuid"] == "A" * 22
-    assert client["Name"] == "える-bridge"
+    assert client["Name"] == "SRS-BridgeChan"
     assert client["Coalition"] == 2  # blue
 
     radios = client["RadioInfo"]["radios"]

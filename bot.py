@@ -72,7 +72,7 @@ def _float(name: str, default: float) -> float:
 
 TOKEN = os.environ.get("DISCORD_TOKEN", "")
 GUILD = _id("GUILD_ID") or _id("SRS_GUILD")
-NAME = os.environ.get("SRS_NAME", "").strip() or "える-bridge"
+NAME = os.environ.get("SRS_NAME", "").strip() or "SRS-BridgeChan"
 DEFAULT_PRESET = os.environ.get("SRS_DEFAULT_PRESET", "").strip()
 GAIN_DB = _float("SRS_GAIN_DB", 6.0)
 CEILING = _float("SRS_CEILING", 0.708)

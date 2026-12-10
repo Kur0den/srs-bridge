@@ -28,7 +28,7 @@ def main() -> int:
     parser.add_argument("--presets", default="presets.yaml", help="presets.yaml のパス")
     parser.add_argument("--seconds", type=float, default=30.0, help="何秒聞くか")
     parser.add_argument("--out", default="out.wav", help="書き出す wav")
-    parser.add_argument("--name", default="える-probe", help="SRS のクライアント名")
+    parser.add_argument("--name", default="SRS-BridgeChan-probe", help="SRS のクライアント名")
     args = parser.parse_args()
 
     try:
