@@ -38,7 +38,7 @@ VOICE_TIMEOUT = 20.0
 # 監視ログの間隔
 WATCHDOG_SECONDS = 5.0
 # 起動ログに出るビルド印（どのイメージが動いてるか分かるように）
-BUILD = "watchdog9"
+BUILD = "davefix"
 
 
 def load_env(path: Path) -> None:
@@ -157,6 +157,57 @@ def ensure_opus() -> str | None:
         except Exception:
             continue
     return None
+
+
+def patch_dave_transitions() -> None:
+    """discord.py 2.7.1 が DAVE の prepare/execute をセッションへ通知しないのを直す。
+
+    davey の仕様では、`process_welcome`/`process_commit` のあとに
+    `prepare_transition(transition_id, protocol_version)` を呼び、op 22（execute）で
+    `execute_transition(transition_id)` を呼ぶ必要がある。
+    discord.py は「今は v1 しかないから」と両方とも呼んでいないので、
+    `session.ready` が False のままになり、`can_encrypt` も False になって
+    **平文**が送られる（DAVE のチャンネルでは誰にも届かない）。
+    """
+    from discord.gateway import DiscordVoiceWebSocket  # noqa: PLC0415
+    from discord.voice_state import VoiceConnectionState  # noqa: PLC0415
+
+    if getattr(DiscordVoiceWebSocket.send_transition_ready, "_srs_patched", False):
+        return
+
+    original_ready = DiscordVoiceWebSocket.send_transition_ready
+
+    async def send_transition_ready(self, transition_id: int):  # noqa: ANN001
+        state = getattr(self, "_connection", None)
+        session = getattr(state, "dave_session", None) if state is not None else None
+        if session is not None and transition_id:
+            try:
+                session.prepare_transition(transition_id, state.dave_protocol_version)
+            except Exception as exc:
+                print(f"[vc] dave prepare_transition({transition_id}) 失敗: {exc}", file=sys.stderr, flush=True)
+        await original_ready(self, transition_id)
+
+    send_transition_ready._srs_patched = True  # type: ignore[attr-defined]
+    DiscordVoiceWebSocket.send_transition_ready = send_transition_ready  # type: ignore[assignment]
+
+    original_execute = VoiceConnectionState._execute_transition  # noqa: SLF001
+
+    async def _execute_transition(self, transition_id: int):  # noqa: ANN001
+        await original_execute(self, transition_id)
+        session = getattr(self, "dave_session", None)
+        if session is None:
+            return
+        try:
+            executed = session.execute_transition(transition_id)
+            print(
+                f"[vc] dave execute_transition({transition_id}) -> {executed} ready={session.ready}",
+                flush=True,
+            )
+        except Exception as exc:
+            print(f"[vc] dave execute_transition({transition_id}) 失敗: {exc}", file=sys.stderr, flush=True)
+
+    _execute_transition._srs_patched = True  # type: ignore[attr-defined]
+    VoiceConnectionState._execute_transition = _execute_transition  # type: ignore[assignment]
 
 
 def dave_status() -> str:
@@ -763,6 +814,7 @@ def main() -> None:
         raise SystemExit(2)
     print(f"srs-bridge build={BUILD}")
     print(f"dave: {dave_status()}")
+    patch_dave_transitions()
     # discord.py の警告（davey が無い等）を黙らせない
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     if os.environ.get("SRS_DEBUG", "").strip() in {"1", "true", "yes"}:

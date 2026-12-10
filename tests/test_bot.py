@@ -144,6 +144,50 @@ def test_latency_text_handles_infinity():
     assert bot._latency_text(_types.SimpleNamespace(latency=0.05)) == "50ms"
 
 
+def test_patch_dave_transitions_prepares_and_executes():
+    """discord.py が呼ばない prepare/execute を、こちらの patch が補う。"""
+    import asyncio
+    import types
+
+    from discord.gateway import DiscordVoiceWebSocket
+    from discord.voice_state import VoiceConnectionState
+
+    bot.patch_dave_transitions()
+    calls: list[tuple] = []
+    session = types.SimpleNamespace(
+        prepare_transition=lambda tid, ver: calls.append(("prepare", tid, ver)),
+        execute_transition=lambda tid: calls.append(("execute", tid)) or True,
+        ready=True,
+    )
+
+    async def send_as_json(payload):
+        return None
+
+    state = types.SimpleNamespace(
+        dave_session=session,
+        dave_protocol_version=1,
+        dave_pending_transitions={49: 1},
+        dave_downgraded=False,
+    )
+    ws = types.SimpleNamespace(_connection=state, send_as_json=send_as_json)
+
+    asyncio.run(DiscordVoiceWebSocket.send_transition_ready(ws, 49))
+    asyncio.run(VoiceConnectionState._execute_transition(state, 49))
+
+    assert ("prepare", 49, 1) in calls
+    assert ("execute", 49) in calls
+
+
+def test_patch_dave_transitions_is_idempotent():
+    from discord.gateway import DiscordVoiceWebSocket
+
+    bot.patch_dave_transitions()
+    first = DiscordVoiceWebSocket.send_transition_ready
+    bot.patch_dave_transitions()
+
+    assert DiscordVoiceWebSocket.send_transition_ready is first
+
+
 def test_ensure_opus_tries_known_paths(monkeypatch):
     monkeypatch.delenv("OPUS_LIB", raising=False)
     monkeypatch.setattr(bot.discord.opus, "is_loaded", lambda: False)
