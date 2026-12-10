@@ -38,7 +38,7 @@ VOICE_TIMEOUT = 20.0
 # 監視ログの間隔
 WATCHDOG_SECONDS = 5.0
 # 起動ログに出るビルド印（どのイメージが動いてるか分かるように）
-BUILD = "watchdog8"
+BUILD = "watchdog9"
 
 
 def load_env(path: Path) -> None:
@@ -765,6 +765,11 @@ def main() -> None:
     print(f"dave: {dave_status()}")
     # discord.py の警告（davey が無い等）を黙らせない
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    if os.environ.get("SRS_DEBUG", "").strip() in {"1", "true", "yes"}:
+        # DAVE(MLS) のやり取りが見たいとき用
+        for name in ("discord.gateway", "discord.voice_state", "discord.voice_client"):
+            logging.getLogger(name).setLevel(logging.DEBUG)
+        print("discord の DEBUG ログ有効", file=sys.stderr, flush=True)
     if os.environ.get("SRS_STACKDUMP", "").strip() in {"1", "true", "yes"}:
         faulthandler.enable()
         faulthandler.dump_traceback_later(15, repeat=True)
