@@ -21,6 +21,10 @@ HPF_HZ = 270.0
 LPF_HZ = 4500.0
 NOISE_DB = -33.0
 INT16_MAX = 32767
+# これ以上の音が来たら「送信中」とみなしてノイズを乗せる（int16 の振幅）
+NOISE_GATE_PEAK = 300
+# 送信が切れてからノイズを止めるまでの尾（ms）
+NOISE_TAIL_MS = 300
 
 
 class OnePoleHighPass:
@@ -90,6 +94,8 @@ class RadioEffect:
         self._lpf = OnePoleLowPass(LPF_HZ, rate)
         # ノイズはゲインの後ろで -33 dBFS になるように、ゲイン分だけ下げて足す
         self._noise = NoiseTable(scale=noise_scale)
+        self._tail_frames = max(1, int(NOISE_TAIL_MS / 20))
+        self._tail = 0
         self.mode = DEFAULT_MODE
         self.set_mode(mode)
 
@@ -105,12 +111,22 @@ class RadioEffect:
 
         hpf = self._hpf
         lpf = self._lpf
-        with_noise = self.mode == "srs"
+        with_noise = False
+        if self.mode == "srs":
+            # 送信中のときだけノイズを乗せる（無音のときは静かに）。
+            peak = max((abs(sample) for sample in samples), default=0)
+            if peak >= NOISE_GATE_PEAK:
+                self._tail = self._tail_frames
+            with_noise = self._tail > 0
+            if self._tail > 0:
+                self._tail -= 1
+
+        noise = self._noise
         out: list[int] = []
         append = out.append
         for sample in samples:
             value = lpf.process(hpf.process(sample / 32768.0))
             if with_noise:
-                value += self._noise.next()
+                value += noise.next()
             append(_clip(value))
         return out

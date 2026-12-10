@@ -136,11 +136,23 @@ def test_fx_can_be_switched_on_the_mixer():
 
 
 def test_srs_fx_keeps_output_frame_size():
-    mixer = Mixer(fx="srs")  # keys が無くてもノイズ床で埋まる
+    mixer = Mixer(fx="srs")
+    mixer.add_radio(0)
+    mixer.push(0, tone(1000))
+
     out = mixer.read()
 
     assert len(out) == FRAME_BYTES
     assert any(value != 0 for value in stereo_values(out))
+
+
+def test_srs_fx_is_silent_when_idle():
+    mixer = Mixer(fx="srs")
+
+    out = mixer.read()
+
+    assert len(out) == FRAME_BYTES
+    assert set(stereo_values(out)) == {0}
 
 
 def test_take_peak_returns_max_since_last_call():

@@ -44,13 +44,30 @@ def test_band_keeps_silence_silent():
     assert set(out) == {0}
 
 
-def test_srs_adds_a_noise_floor():
+def test_srs_is_silent_when_nothing_is_transmitting():
+    out = RadioEffect("srs").process([0] * 4800)
+
+    assert set(out) == {0}
+
+
+def test_srs_adds_noise_while_transmitting():
     effect = RadioEffect("srs")
 
-    out = effect.process([0] * 4800)
+    effect.process(tone(1000, 960))  # 送信
+    tail = effect.process([0] * 960)  # 直後は尾を引く
 
-    assert any(value != 0 for value in out)
-    assert max(abs(value) for value in out) < 3000  # ノイズは控えめ
+    assert any(value != 0 for value in tail)
+
+
+def test_srs_noise_stops_after_the_tail():
+    effect = RadioEffect("srs")
+    effect.process(tone(1000, 960))
+
+    out = [0] * 960
+    for _ in range(20):  # 300 ms の尾より長く待つ
+        out = effect.process([0] * 960)
+
+    assert set(out) == {0}
 
 
 def test_output_stays_in_int16_range():
