@@ -1,3 +1,5 @@
+**100% AI slop**
+
 # srs-bridge
 
 SRS（DCS のラジオ）で流れている音声を、Discord の VC に流すボット。
