@@ -353,6 +353,15 @@ class SrsBridge(discord.Client):
             self.voice = None
             await asyncio.sleep(0.75)
 
+    def _on_play_error(self, error: Exception | None) -> None:
+        """VoiceClient.play(after=...) は再生が止まったときだけ呼ばれる。
+
+        UDP 送信の失敗（NAT 越えできない等）はここに来るので、黙らせない。
+        """
+        if error is not None:
+            print(f"[vc] 再生が止まった: {type(error).__name__}: {error}", file=sys.stderr)
+            traceback.print_exception(type(error), error, error.__traceback__)
+
     async def _join_voice(self, target) -> None:
         guild = target.guild
         me = guild.me
@@ -389,7 +398,7 @@ class SrsBridge(discord.Client):
         if self.voice.is_playing():
             self.voice.stop()
         self.source = RadioAudioSource(self.mixer)
-        self.voice.play(self.source)
+        self.voice.play(self.source, after=self._on_play_error)
         self._save_state()
 
     # ---- コマンド ------------------------------------------------------
@@ -583,6 +592,7 @@ class SrsBridge(discord.Client):
                     f"read={self.source.reads if self.source else 0}",
                     f"読み出しエラー={self.source.errors if self.source else 0}",
                     f"opus={'ok' if discord.opus.is_loaded() else 'なし'}",
+                    f"latency={round(getattr(self.voice, 'latency', 0.0) * 1000)}ms",
                 ]
                 if member_voice is not None:
                     flags.append(f"サーバーミュート={'ON' if member_voice.mute else 'off'}")

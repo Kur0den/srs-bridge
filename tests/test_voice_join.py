@@ -32,9 +32,10 @@ class FakeVoice:
     def is_playing(self) -> bool:
         return False
 
-    def play(self, source) -> None:
+    def play(self, source, after=None) -> None:
         self.played += 1
         self.source = source
+        self.after = after
 
     def stop(self) -> None:
         self.stopped += 1
