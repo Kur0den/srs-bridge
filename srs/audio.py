@@ -127,6 +127,7 @@ class Mixer:
         self._local = bytearray()  # /test の確認音など、SRS 以外から差し込む音
         self._lock = threading.Lock()
         self.underruns = 0
+        self.last_peak = 0  # 直近フレームの振幅（0 なら無音を送ってる）
 
     # ---- バッファ管理 ------------------------------------------------------
 
@@ -224,6 +225,7 @@ class Mixer:
                 mixed[index] += sample
 
         limited = self.limiter.process(mixed)
+        self.last_peak = max((abs(value) for value in limited), default=0)
 
         stereo = array("h", bytes(FRAME_BYTES))
         stereo[0::2] = limited

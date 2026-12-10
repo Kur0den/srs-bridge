@@ -32,6 +32,8 @@ SLOTS = 2
 Radio = tuple[float, str]
 # VC 接続の待ち。既定は 60 秒で、そのあいだ gateway が無言だと TimeoutError になる。
 VOICE_TIMEOUT = 20.0
+# 監視ログの間隔
+WATCHDOG_SECONDS = 5.0
 
 
 def load_env(path: Path) -> None:
@@ -205,6 +207,7 @@ class SrsBridge(discord.Client):
     # ---- 起動 ----------------------------------------------------------
 
     async def setup_hook(self) -> None:
+        self._watch = asyncio.create_task(self._watchdog())
         if GUILD:
             guild = discord.Object(id=GUILD)
             self.tree.copy_global_to(guild=guild)
@@ -222,6 +225,23 @@ class SrsBridge(discord.Client):
                 traceback.print_exc()
 
     # ---- SRS -----------------------------------------------------------
+
+    async def _watchdog(self) -> None:
+        """5 秒ごとに、ループが詰まってないか・無音を送ってないかを見る。"""
+        while True:
+            started = time.monotonic()
+            await asyncio.sleep(WATCHDOG_SECONDS)
+            lag = time.monotonic() - started - WATCHDOG_SECONDS
+            if lag > 1.0:
+                print(f"[warn] イベントループが {lag:.1f} 秒詰まった", file=sys.stderr, flush=True)
+            if self.voice and self.voice.is_connected():
+                source = self.source
+                print(
+                    f"[audio] read={source.reads if source else 0} errors={source.errors if source else 0} "
+                    f"peak={self.mixer.last_peak} local={self.mixer.local_pending()} "
+                    f"keys={self.mixer.keys()} latency={round(getattr(self.voice, 'latency', 0.0) * 1000)}ms",
+                    flush=True,
+                )
 
     def _radios(self) -> list[Radio]:
         """空の枠は詰める。SRS の radio は「受信機の枠」なので順番は問わない。"""
@@ -579,6 +599,7 @@ class SrsBridge(discord.Client):
             if self.srs is None:
                 await interaction.response.send_message("SRS には繋がってない", ephemeral=True)
                 return
+            await interaction.response.defer()
             snap = self.srs.snapshot()
             last = "まだ" if snap["last_audio"] is None else f"{int(time.time() - snap['last_audio'])} 秒前"
             buffered = sum(self.mixer.pending(freq) for freq in self.mixer.keys()) // 96
@@ -608,7 +629,7 @@ class SrsBridge(discord.Client):
             ]
             if snap["error"]:
                 lines.append(f"エラー: {snap['error']}")
-            await interaction.response.send_message("\n".join(lines))
+            await interaction.followup.send("\n".join(lines))
 
 
 def main() -> None:
