@@ -115,6 +115,41 @@ def test_tone(seconds: float = 1.0, freq: int = 1000, amplitude: int = 6000) -> 
     return samples.tobytes()
 
 
+# discord.py は「まだ読み込んでない」だけでも is_loaded() が False になる。
+# 実際に読み込めるか試し、find_library が外したときは既知のパスを順に試す。
+OPUS_CANDIDATES = (
+    "libopus.so.0",
+    "libopus.so",
+    "/usr/lib/x86_64-linux-gnu/libopus.so.0",
+    "/lib/x86_64-linux-gnu/libopus.so.0",
+    "/usr/lib/aarch64-linux-gnu/libopus.so.0",
+    "/usr/local/lib/libopus.so.0",
+)
+
+
+def ensure_opus() -> str | None:
+    """libopus を読み込む。読めたら手がかり、駄目なら None。"""
+    opus = discord.opus
+    if opus.is_loaded():
+        return "loaded"
+    try:
+        opus._OpusStruct.get_opus_version()  # noqa: SLF001  ここで既定の探索が走る
+        return "find_library"
+    except Exception:
+        pass
+
+    extra = os.environ.get("OPUS_LIB", "").strip()
+    for candidate in ((extra,) + OPUS_CANDIDATES):
+        if not candidate:
+            continue
+        try:
+            opus.load_opus(candidate)
+            return candidate
+        except Exception:
+            continue
+    return None
+
+
 class VoiceJoinError(RuntimeError):
     """VC に入れなかった（兄さんに読ませる理由つき）。"""
 
@@ -570,8 +605,14 @@ def main() -> None:
     if not TOKEN:
         print("DISCORD_TOKEN がない（.env を見て）", file=sys.stderr)
         raise SystemExit(2)
-    if not discord.opus.is_loaded():
-        print("libopus が見つからない（libopus0 を入れて）。音は出ない", file=sys.stderr)
+    loaded = ensure_opus()
+    if loaded is None:
+        print(
+            "libopus を読み込めない（libopus0 を入れるか OPUS_LIB で .so を指す）。PCM の音は出ない",
+            file=sys.stderr,
+        )
+    else:
+        print(f"opus: {loaded}")
     SrsBridge().run(TOKEN, log_handler=None)
 
 

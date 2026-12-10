@@ -134,3 +134,35 @@ def test_sync_output_drops_a_cleared_channel(tmp_path, monkeypatch):
 
     assert instance.srs.last == [(30.0, "fm")]
     assert instance.mixer.keys() == [30.0]
+
+
+def test_ensure_opus_tries_known_paths(monkeypatch):
+    monkeypatch.delenv("OPUS_LIB", raising=False)
+    monkeypatch.setattr(bot.discord.opus, "is_loaded", lambda: False)
+
+    def boom():
+        raise RuntimeError("既定の探索では見つからない")
+
+    monkeypatch.setattr(bot.discord.opus._OpusStruct, "get_opus_version", staticmethod(boom))
+    loaded: list[str] = []
+    monkeypatch.setattr(bot.discord.opus, "load_opus", loaded.append)
+
+    assert bot.ensure_opus() == bot.OPUS_CANDIDATES[0]
+    assert loaded == [bot.OPUS_CANDIDATES[0]]
+
+
+def test_ensure_opus_returns_none_when_nothing_loads(monkeypatch):
+    monkeypatch.delenv("OPUS_LIB", raising=False)
+    monkeypatch.setattr(bot.discord.opus, "is_loaded", lambda: False)
+
+    def boom():
+        raise RuntimeError("だめ")
+
+    monkeypatch.setattr(bot.discord.opus._OpusStruct, "get_opus_version", staticmethod(boom))
+
+    def refuse(name: str):
+        raise OSError(f"no {name}")
+
+    monkeypatch.setattr(bot.discord.opus, "load_opus", refuse)
+
+    assert bot.ensure_opus() is None
