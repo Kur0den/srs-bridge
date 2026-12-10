@@ -38,7 +38,7 @@ VOICE_TIMEOUT = 20.0
 # 監視ログの間隔
 WATCHDOG_SECONDS = 5.0
 # 起動ログに出るビルド印（どのイメージが動いてるか分かるように）
-BUILD = "davefix"
+BUILD = "davefix2"
 
 
 def load_env(path: Path) -> None:
@@ -200,7 +200,9 @@ def patch_dave_transitions() -> None:
         try:
             executed = session.execute_transition(transition_id)
             print(
-                f"[vc] dave execute_transition({transition_id}) -> {executed} ready={session.ready}",
+                f"[vc] dave execute_transition({transition_id}) -> {executed} "
+                f"ready={getattr(session, 'ready', '?')} can_encrypt={getattr(session, 'can_encrypt', '?')} "
+                f"epoch={getattr(session, 'epoch', '?')} status={getattr(session, 'status', '?')}",
                 flush=True,
             )
         except Exception as exc:
@@ -281,6 +283,7 @@ class SrsBridge(discord.Client):
         self._packet_errors = 0
         self._logged: dict[str, float] = {}
         self._loop_tick = time.monotonic()
+        self._restarting = False
         self._register_commands()
 
     # ---- 起動 ----------------------------------------------------------
@@ -511,11 +514,42 @@ class SrsBridge(discord.Client):
     def _on_play_error(self, error: Exception | None) -> None:
         """VoiceClient.play(after=...) は再生が止まったときだけ呼ばれる。
 
-        UDP 送信の失敗（NAT 越えできない等）はここに来るので、黙らせない。
+        UDP 送信の失敗や DAVE の NotReady はここに来るので、黙らせずに立て直す。
         """
-        if error is not None:
-            print(f"[vc] 再生が止まった: {type(error).__name__}: {error}", file=sys.stderr)
-            traceback.print_exception(type(error), error, error.__traceback__)
+        if error is None:
+            return
+        print(f"[vc] 再生が止まった: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        self._schedule_restart()
+
+    def _schedule_restart(self) -> None:
+        """再生が死んだら、DAVE が整うのを待って自動でやり直す。"""
+        loop = self.loop
+        if loop is None or not loop.is_running():
+            return
+        if self._restarting:
+            return
+        self._restarting = True
+        asyncio.run_coroutine_threadsafe(self._restart_playback(), loop)
+
+    async def _restart_playback(self) -> None:
+        try:
+            for delay in (1.0, 2.0, 5.0, 10.0, 30.0):
+                await asyncio.sleep(delay)
+                voice = self.voice
+                if voice is None or not voice.is_connected():
+                    return
+                if voice.is_playing():
+                    return  # 誰かがもう鳴らしてる
+                if not await self._wait_for_dave(timeout=5.0):
+                    self._log_throttled("dave_wait", "DAVE の鍵がまだ。待ってやり直す")
+                    continue
+                self.source = RadioAudioSource(self.mixer)
+                voice.play(self.source, after=self._on_play_error)
+                print("[vc] 再生をやり直した", flush=True)
+                return
+            print("[vc] 自動のやり直しは諦めた（/join し直して）", file=sys.stderr, flush=True)
+        finally:
+            self._restarting = False
 
     async def _wait_for_dave(self, timeout: float = 15.0) -> bool:
         """DAVE（E2EE）が ready になるまで待つ。
@@ -528,9 +562,19 @@ class SrsBridge(discord.Client):
         state = getattr(voice, "_connection", None) if voice is not None else None
         if state is None or getattr(state, "dave_protocol_version", 0) == 0:
             return True  # DAVE 無しのチャンネル
+
+        def encryptable() -> bool:
+            session = getattr(state, "dave_session", None)
+            # discord 側の can_encrypt は session.ready しか見ない。davey が鍵を持つかも見る。
+            return bool(getattr(state, "can_encrypt", False)) and bool(
+                getattr(session, "can_encrypt", True)
+            )
+
+        if encryptable():
+            return True
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if getattr(state, "can_encrypt", False):
+            if encryptable():
                 return True
             await asyncio.sleep(0.2)
         return False

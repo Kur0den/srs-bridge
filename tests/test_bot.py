@@ -188,6 +188,36 @@ def test_patch_dave_transitions_is_idempotent():
     assert DiscordVoiceWebSocket.send_transition_ready is first
 
 
+def test_restart_playback_gives_up_when_not_in_voice():
+    import asyncio
+
+    bridge = bot.SrsBridge()
+    bridge.voice = None
+
+    asyncio.run(bridge._restart_playback())  # 何もせず返る
+
+    assert bridge.voice is None
+
+
+def test_wait_for_dave_needs_session_can_encrypt():
+    import asyncio
+    import types
+
+    bridge = bot.SrsBridge()
+    session = types.SimpleNamespace(can_encrypt=False)
+    bridge.voice = types.SimpleNamespace(
+        _connection=types.SimpleNamespace(
+            dave_protocol_version=1, can_encrypt=True, dave_session=session
+        )
+    )
+
+    # discord 側は can_encrypt=True でも、davey が鍵を持ってなければ待つ
+    assert asyncio.run(bridge._wait_for_dave(timeout=0)) is False
+
+    session.can_encrypt = True
+    assert asyncio.run(bridge._wait_for_dave(timeout=0)) is True
+
+
 def test_ensure_opus_tries_known_paths(monkeypatch):
     monkeypatch.delenv("OPUS_LIB", raising=False)
     monkeypatch.setattr(bot.discord.opus, "is_loaded", lambda: False)
