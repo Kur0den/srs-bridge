@@ -124,6 +124,25 @@ def test_loud_positive_sum_does_not_overflow():
     assert values[0] > 0
 
 
+def test_fx_can_be_switched_on_the_mixer():
+    mixer = Mixer(fx="band")
+    mixer.add_radio(0)
+    mixer.push(0, tone(1000))
+
+    assert mixer.fx == "band"
+    assert mixer.set_fx("off") == "off"
+    values = stereo_values(mixer.read())
+    assert values[0] > 1500  # off なら素の値（+6 dB）
+
+
+def test_srs_fx_keeps_output_frame_size():
+    mixer = Mixer(fx="srs")  # keys が無くてもノイズ床で埋まる
+    out = mixer.read()
+
+    assert len(out) == FRAME_BYTES
+    assert any(value != 0 for value in stereo_values(out))
+
+
 def test_take_peak_returns_max_since_last_call():
     mixer = Mixer(gain_db=0.0, ceiling=1.0)
     mixer.add_radio(0)

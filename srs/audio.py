@@ -10,7 +10,8 @@ from __future__ import annotations
 import math
 import threading
 from array import array
-from collections import deque
+
+from .effects import RadioEffect
 
 RATE = 48000
 CHANNELS_OUT = 2
@@ -118,8 +119,11 @@ class Mixer:
         ceiling: float = 0.708,
         jitter_ms: int = 50,
         max_buffer_ms: int = 400,
+        fx: str = "off",
     ) -> None:
         self.limiter = GainLimiter(gain_db, ceiling)
+        # ノイズ床がゲインで持ち上がらないように、逆の倍率を渡す
+        self.effect = RadioEffect(fx, noise_scale=10.0 ** (-float(gain_db) / 20.0))
         self._need_bytes = FRAME_SAMPLES * 2
         self._jitter_seconds = jitter_ms / 1000.0
         self._max_bytes = RATE // 1000 * max_buffer_ms * 2
@@ -131,6 +135,13 @@ class Mixer:
         self.peak = 0  # 前回の問い合わせ以降の最大振幅
 
     # ---- バッファ管理 ------------------------------------------------------
+
+    @property
+    def fx(self) -> str:
+        return self.effect.mode
+
+    def set_fx(self, mode: str) -> str:
+        return self.effect.set_mode(mode)
 
     def sync_keys(self, keys: list[float]) -> None:
         """聞く周波数の集合を合わせる（key は MHz）。消えた枠は落とす。"""
@@ -221,11 +232,12 @@ class Mixer:
                     chunks.append(bytes(self._need_bytes))
         # ロックは取り出しまで。ミックスは外でやる（重い処理で他のスレッドを止めない）。
 
-        if not chunks:
+        if not chunks and self.effect.mode != "srs":
+            # ノイズ床が無いモードでは無音をそのまま返す（速い道）
             return bytes(FRAME_BYTES)
 
         # array('h') に足すと 16bit を超えた瞬間 OverflowError で落ちる（しかも無音で隠れる）。
-        # Python の int で足してからリミッタに渡す。
+        # Python の int で足してからエフェクトとリミッタに渡す。
         mixed: list[int] = [0] * FRAME_SAMPLES
         for chunk in chunks:
             samples = array("h")
@@ -233,7 +245,8 @@ class Mixer:
             for index, sample in enumerate(samples):
                 mixed[index] += sample
 
-        limited = self.limiter.process(mixed)
+        processed = self.effect.process(mixed)
+        limited = self.limiter.process(processed)
         self.last_peak = max((abs(value) for value in limited), default=0)
         if self.last_peak > self.peak:
             self.peak = self.last_peak

@@ -60,6 +60,7 @@ def test_commands_are_registered():
         "join",
         "leave",
         "test",
+        "fx",
         "tune",
         "status",
     }

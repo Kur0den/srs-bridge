@@ -7,6 +7,7 @@ defer したあとに `interaction.response` を触ると出る。ここでそ�
 from __future__ import annotations
 
 import asyncio
+import json
 import types
 
 from discord import app_commands
@@ -142,6 +143,29 @@ def test_test_command_reports_how_far_the_tone_got(monkeypatch):
     message = interaction.followup.sent[-1]
     assert "読んだ回数" in message
     assert "まだ残ってる" in message
+
+
+def test_fx_command_switches_and_saves(tmp_path, monkeypatch):
+    state_file = tmp_path / "state.json"
+    monkeypatch.setattr(bot, "STATE_PATH", state_file)
+    bridge = bot.SrsBridge()
+    interaction = FakeInteraction()
+
+    run(bridge, "fx", interaction, app_commands.Choice(name="band", value="band"))
+
+    assert bridge.mixer.fx == "band"
+    assert json.loads(state_file.read_text(encoding="utf-8"))["fx"] == "band"
+    assert "band" in interaction.response.sent[-1]
+
+
+def test_fx_command_without_argument_reports_current():
+    bridge = bot.SrsBridge()
+    interaction = FakeInteraction()
+
+    run(bridge, "fx", interaction, None)
+
+    assert interaction.response.sent
+    assert "エフェクト" in interaction.response.sent[-1]
 
 
 async def _no_sleep(*_args, **_kwargs) -> None:

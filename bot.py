@@ -78,6 +78,16 @@ GAIN_DB = _float("SRS_GAIN_DB", 6.0)
 CEILING = _float("SRS_CEILING", 0.708)
 # 既定は deafen（受信を切る）。DAVE のグループから外される環境があるので切替できるようにする。
 SELF_DEAF = os.environ.get("SRS_SELF_DEAF", "1").strip().lower() not in {"0", "false", "no"}
+# 音のエフェクト: off（素）/ band（帯域制限）/ srs（SRS の受信側 + ノイズ）
+FX_MODES = ("off", "band", "srs")
+FX = os.environ.get("SRS_FX", "srs").strip().lower()
+if FX not in FX_MODES:
+    FX = "srs"
+FX_LABELS = {
+    "off": "off（素の声）",
+    "band": "band（270〜4500 Hz のバンドパス）",
+    "srs": "srs（バンドパス + ノイズ）",
+}
 
 
 def load_state() -> dict:
@@ -271,12 +281,15 @@ class SrsBridge(discord.Client):
         super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
 
-        self.mixer = Mixer(gain_db=GAIN_DB, ceiling=CEILING)
+        self.state = load_state()
+        fx = self.state.get("fx") or FX
+        if fx not in FX_MODES:
+            fx = FX
+        self.mixer = Mixer(gain_db=GAIN_DB, ceiling=CEILING, fx=fx)
         self.decoder: OpusStream | None = None
         self.srs: SrsClient | None = None
         self.voice: discord.VoiceClient | None = None
         self.source: RadioAudioSource | None = None
-        self.state = load_state()
         self.slots: list[Radio | None] = slots_from_state(self.state) or [None] * SLOTS
         self.audio_frames = 0
         self._packets_sent = 0
@@ -753,6 +766,30 @@ class SrsBridge(discord.Client):
                 "ピークがあって無音なら、ミュートか再生側の問題"
             )
 
+        @tree.command(name="fx", description="ラジオ風エフェクトを変える")
+        @app_commands.describe(mode="off / band / srs（省略すると今のやつを返す）")
+        @app_commands.choices(
+            mode=[
+                app_commands.Choice(name="srs（バンドパス + ノイズ）", value="srs"),
+                app_commands.Choice(name="band（バンドパスだけ）", value="band"),
+                app_commands.Choice(name="off（素の声）", value="off"),
+            ]
+        )
+        async def set_fx(interaction: discord.Interaction, mode: app_commands.Choice[str] | None = None):
+            if mode is None:
+                await interaction.response.send_message(
+                    f"エフェクト: {FX_LABELS.get(self.mixer.fx, self.mixer.fx)}", ephemeral=True
+                )
+                return
+            try:
+                self.mixer.set_fx(mode.value)
+            except ValueError as exc:
+                await interaction.response.send_message(str(exc), ephemeral=True)
+                return
+            self.state["fx"] = mode.value
+            self._save_state()
+            await interaction.response.send_message(f"エフェクト: {FX_LABELS[mode.value]}")
+
         @tree.command(name="tune", description="ch ごとに周波数と変調を決める")
         @app_commands.describe(
             ch="どちらのチャンネルか",
@@ -843,6 +880,7 @@ class SrsBridge(discord.Client):
                 f"**{snap['host']}:{snap['port']}** ({snap['name']})",
                 f"接続: {'OK' if snap['connected'] else '切れてる'} / VoIP: {'OK' if snap['ready'] else '待ち'}",
                 f"周波数: {radios_label(self._radios())}",
+                f"エフェクト: {FX_LABELS.get(self.mixer.fx, self.mixer.fx)}",
                 f"受信: {snap['packets']} パケット / 再生: {self.audio_frames} / 最後の音: {last}",
                 f"バッファ: {buffered} ms / 取りこぼし {self.mixer.underruns}",
                 f"VC: {state}",
