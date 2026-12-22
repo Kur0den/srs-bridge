@@ -1,7 +1,9 @@
-FROM python:3.13-slim
+FROM ghcr.io/astral-sh/uv:0.13.5-python3.13-trixie-slim
 
 ENV PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    UV_NO_DEV=1 \
+    UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1
 
 # libopus0 だけ要る。PCM を直接渡すので ffmpeg は使わない。
 RUN apt-get update \
@@ -10,11 +12,13 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt \
-    && python -c "import davey, discord; print('davey', davey.__version__, 'discord.py', discord.__version__)"
+# 依存だけを先に入れて、コードの変更でレイヤーを作り直さない
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
 
 COPY srs ./srs
 COPY bot.py ./
+
+ENV PATH="/app/.venv/bin:$PATH"
 
 CMD ["python", "bot.py"]

@@ -148,8 +148,6 @@ OPUS_LIB=/path/to/libopus.so.0 uv run python -m pytest -q   # libopus が ldconf
 PYTHONPATH= uv run python bot.py
 ```
 
-`requirements.txt` は `uv export --no-hashes --no-emit-project -o requirements.txt` で作る（手で編集しない）。
-
 ### DAVE（音声 E2EE）について
 
 Discord は DAVE 対応の VC で MLS 暗号化された音しか通さない。discord.py 2.7.1 は
