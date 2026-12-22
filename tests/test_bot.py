@@ -63,6 +63,7 @@ def test_commands_are_registered():
         "fx",
         "tune",
         "status",
+        "who",
     }
 
 

@@ -25,6 +25,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
+from srs import protocol
 from srs.audio import Mixer, OpusError, OpusStream
 from srs.client import SrsClient
 from srs.presets import VALID_MODS, PresetError, load_presets
@@ -122,6 +123,23 @@ def radio_label(radio: Radio) -> str:
 
 def radios_label(radios: list[Radio]) -> str:
     return " / ".join(radio_label(radio) for radio in radios) or "なし"
+
+
+def who_lines(clients: list[dict], exclude_guid: str = "") -> list[str]:
+    """クライアント一覧を「周波数ごとに誰がいるか」の行にする。"""
+    by_radio: dict[tuple[float, str], list[str]] = {}
+    for client in clients:
+        if client.get("ClientGuid") == exclude_guid:
+            continue
+        name = str(client.get("Name") or "?")
+        for radio in protocol.client_radios(client):
+            names = by_radio.setdefault(radio, [])
+            if name not in names:
+                names.append(name)
+    return [
+        f"{freq:.3f} {mod.upper()} — {', '.join(names)}"
+        for (freq, mod), names in sorted(by_radio.items())
+    ]
 
 
 def test_tone(seconds: float = 1.0, freq: int = 1000, amplitude: int = 6000) -> bytes:
@@ -888,6 +906,19 @@ class SrsBridge(discord.Client):
             if snap["error"]:
                 lines.append(f"エラー: {snap['error']}")
             await interaction.followup.send("\n".join(lines))
+
+        @tree.command(name="who", description="どの周波数に誰がいるか（SRS のクライアント一覧から）")
+        async def who(interaction: discord.Interaction):
+            if self.srs is None:
+                await interaction.response.send_message("SRS に繋がってないの", ephemeral=True)
+                return
+            lines = who_lines(self.srs.clients(), exclude_guid=self.srs.guid)
+            if not lines:
+                await interaction.response.send_message(
+                    "誰も周波数に乗ってないみたい", ephemeral=True
+                )
+                return
+            await interaction.response.send_message("\n".join(lines)[:1900])
 
 
 def main() -> None:

@@ -226,6 +226,34 @@ def build_radios(radios: list[tuple[float, str]]) -> list[dict]:
     return filled
 
 
+def client_radios(client: dict) -> list[tuple[float, str]]:
+    """クライアントの RadioInfo から、同調しているラジオだけを (MHz, 変調名) で返す。"""
+    if not isinstance(client, dict):
+        return []
+    info = client.get("RadioInfo")
+    radios = info.get("radios") if isinstance(info, dict) else None
+    if not isinstance(radios, list):
+        return []
+    result: list[tuple[float, str]] = []
+    for radio in radios:
+        if not isinstance(radio, dict):
+            continue
+        modulation = radio.get("modulation")
+        if modulation == MODULATIONS["disabled"]:
+            continue
+        try:
+            freq_hz = float(radio.get("freq"))
+        except (TypeError, ValueError):
+            continue
+        # SRS も 10 kHz 以下はラジオとして扱わない
+        if freq_hz <= 10_000:
+            continue
+        result.append(
+            (round(freq_hz / 1e6, 3), MODULATION_NAMES.get(modulation, str(modulation)))
+        )
+    return result
+
+
 def _message(payload: dict) -> bytes:
     payload["MsgType"] = MESSAGE_TYPES[payload["MsgType"]]
     payload["Version"] = PROTOCOL_VERSION

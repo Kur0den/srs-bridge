@@ -50,9 +50,14 @@ class FakeInteraction:
 class FakeSrs:
     def __init__(self) -> None:
         self.last: list[tuple[float, str]] = []
+        self.guid = "S" * 22
+        self.roster: list[dict] = []
 
     def set_radios(self, radios) -> None:
         self.last = list(radios)
+
+    def clients(self) -> list[dict]:
+        return list(self.roster)
 
 
 def commands_of(bridge: bot.SrsBridge) -> dict:
@@ -166,6 +171,56 @@ def test_fx_command_without_argument_reports_current():
 
     assert interaction.response.sent
     assert "エフェクト" in interaction.response.sent[-1]
+
+
+def _roster_entry(guid: str, name: str, radios: list[tuple[float, str]]) -> dict:
+    from srs import protocol
+
+    return {
+        "ClientGuid": guid,
+        "Name": name,
+        "RadioInfo": {"radios": protocol.build_radios(radios)},
+    }
+
+
+def test_who_lists_names_by_frequency_and_hides_self():
+    bridge = bot.SrsBridge()
+    fake = FakeSrs()
+    fake.roster = [
+        _roster_entry(fake.guid, "SRS-BridgeChan", [(248.22, "am")]),
+        _roster_entry("A" * 22, "Alpha", [(248.22, "am"), (30.0, "fm")]),
+        _roster_entry("B" * 22, "Bravo", [(248.22, "am")]),
+        _roster_entry("C" * 22, "Charlie", [(30.0, "fm")]),
+    ]
+    bridge.srs = fake
+    interaction = FakeInteraction()
+
+    run(bridge, "who", interaction)
+
+    assert interaction.response.sent == [
+        "30.000 FM — Alpha, Charlie\n248.220 AM — Alpha, Bravo"
+    ]
+
+
+def test_who_requires_a_connection():
+    bridge = bot.SrsBridge()
+    interaction = FakeInteraction()
+
+    run(bridge, "who", interaction)
+
+    assert interaction.response.sent == ["SRS に繋がってないの"]
+
+
+def test_who_when_nobody_is_tuned():
+    bridge = bot.SrsBridge()
+    fake = FakeSrs()
+    fake.roster = [_roster_entry(fake.guid, "SRS-BridgeChan", [(248.22, "am")])]
+    bridge.srs = fake
+    interaction = FakeInteraction()
+
+    run(bridge, "who", interaction)
+
+    assert interaction.response.sent == ["誰も周波数に乗ってないみたい"]
 
 
 async def _no_sleep(*_args, **_kwargs) -> None:

@@ -19,6 +19,7 @@ SRS のクライアント名は既定で `SRS-BridgeChan`（`.env` の `SRS_NAME
 - `/test` … 1 秒だけ確認音を鳴らす（SRS と関係なく音が出るかを見る）
 - `/fx <off|band|srs>` … ラジオ風エフェクト（既定 srs）
 - `/status` … 接続・VoIP・周波数・エフェクト・受信数・バッファ・VC の状態（DAVE / mute / latency）
+- `/who` … どの周波数に誰が同調しているか（SRS のクライアント一覧から）
 
 ### 周波数の決め方
 

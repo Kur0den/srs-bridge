@@ -46,6 +46,7 @@ class SrsClient:
 
         self._lock = threading.Lock()
         self._radios: list[tuple[float, str]] = list(radios or [])
+        self._clients: dict[str, dict] = {}
         self._tcp: socket.socket | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -97,6 +98,46 @@ class SrsClient:
             protocol.build_radio_update(self.name, self.guid, self.coalition, current)
         )
         self.on_log(f"周波数を {', '.join(f'{freq:.3f} {mod.upper()}' for freq, mod in current) or '(なし)'} に変えた")
+
+    def clients(self) -> list[dict]:
+        with self._lock:
+            return list(self._clients.values())
+
+    def _apply_roster(self, msg_type: str, message: dict) -> None:
+        """SYNC / RADIO_UPDATE / UPDATE / CLIENT_DISCONNECT でクライアント一覧を保つ。"""
+        if msg_type == "SYNC":
+            clients = message.get("Clients")
+            if isinstance(clients, list):
+                with self._lock:
+                    self._clients = {
+                        entry["ClientGuid"]: dict(entry)
+                        for entry in clients
+                        if isinstance(entry, dict) and entry.get("ClientGuid")
+                    }
+            return
+        if msg_type == "CLIENT_DISCONNECT":
+            client = message.get("Client")
+            guid = client.get("ClientGuid") if isinstance(client, dict) else None
+            if guid:
+                with self._lock:
+                    self._clients.pop(guid, None)
+            return
+        if msg_type not in ("RADIO_UPDATE", "UPDATE"):
+            return
+        client = message.get("Client")
+        if not isinstance(client, dict):
+            return
+        guid = client.get("ClientGuid")
+        if not guid:
+            return
+        with self._lock:
+            existing = self._clients.get(guid) or {}
+            merged = dict(existing)
+            for key, value in client.items():
+                if value is None:
+                    continue  # UPDATE の RadioInfo: null で既存のラジオを消さない
+                merged[key] = value
+            self._clients[guid] = merged
 
     def snapshot(self) -> dict:
         radios = self.radios()
@@ -198,6 +239,7 @@ class SrsClient:
             return
 
         msg_type = protocol.message_name(message.get("MsgType"))
+        self._apply_roster(msg_type, message)
         settings = message.get("ServerSettings")
         if isinstance(settings, dict) and str(settings.get("EXTERNAL_AWACS_MODE", "")).lower() == "true":
             if self.password:
