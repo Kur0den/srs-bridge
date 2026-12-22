@@ -10,33 +10,63 @@ import asyncio
 import json
 import types
 
+import discord
 from discord import app_commands
 
 import bot
+
+
+def _reply_text(content: str | None, embed: discord.Embed | None) -> str:
+    """Fake が受け取った返事をテキスト 1 本に直す（embed なら description）。"""
+    if content:
+        return content
+    if embed is None:
+        return ""
+    return str(embed.description or "")
+
+
+def _embed_data(embed: discord.Embed | None) -> dict:
+    return dict(embed.to_dict()) if embed is not None else {}
 
 
 class FakeResponse:
     def __init__(self) -> None:
         self.deferred = False
         self.sent: list[str] = []
+        self.embeds: list[dict] = []
 
     async def defer(self) -> None:
         assert not self.deferred and not self.sent, "もう応答済み"
         self.deferred = True
 
-    async def send_message(self, content: str, ephemeral: bool = False) -> None:
+    async def send_message(
+        self,
+        content: str | None = None,
+        *,
+        embed: discord.Embed | None = None,
+        ephemeral: bool = False,
+    ) -> None:
         assert not self.deferred, "defer したあとに response.send_message は使えない"
-        self.sent.append(content)
+        self.sent.append(_reply_text(content, embed))
+        self.embeds.append(_embed_data(embed))
 
 
 class FakeFollowup:
     def __init__(self, response: FakeResponse) -> None:
         self.response = response
         self.sent: list[str] = []
+        self.embeds: list[dict] = []
 
-    async def send(self, content: str, ephemeral: bool = False) -> None:
+    async def send(
+        self,
+        content: str | None = None,
+        *,
+        embed: discord.Embed | None = None,
+        ephemeral: bool = False,
+    ) -> None:
         assert self.response.deferred or self.response.sent, "ACK 前に followup は使えない"
-        self.sent.append(content)
+        self.sent.append(_reply_text(content, embed))
+        self.embeds.append(_embed_data(embed))
 
 
 class FakeInteraction:
@@ -170,7 +200,7 @@ def test_fx_command_without_argument_reports_current():
     run(bridge, "fx", interaction, None)
 
     assert interaction.response.sent
-    assert "エフェクト" in interaction.response.sent[-1]
+    assert interaction.response.embeds[-1]["title"] == "エフェクト"
 
 
 def _roster_entry(guid: str, name: str, radios: list[tuple[float, str]]) -> dict:
@@ -200,6 +230,9 @@ def test_who_lists_names_by_frequency_and_hides_self():
     assert interaction.response.sent == [
         "30.000 FM — Alpha, Charlie\n248.220 AM — Alpha, Bravo"
     ]
+    embed = interaction.response.embeds[-1]
+    assert embed["title"] == "周波数にいる人"
+    assert embed["color"] == bot.COLORS["info"]
 
 
 def test_who_requires_a_connection():
@@ -209,6 +242,7 @@ def test_who_requires_a_connection():
     run(bridge, "who", interaction)
 
     assert interaction.response.sent == ["SRS に繋がってないの"]
+    assert interaction.response.embeds[-1]["color"] == bot.COLORS["error"]
 
 
 def test_who_when_nobody_is_tuned():

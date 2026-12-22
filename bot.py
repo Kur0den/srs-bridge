@@ -90,6 +90,18 @@ FX_LABELS = {
     "srs": "srs（バンドパス + 圧縮）",
 }
 
+# Embed の色（Discord の標準色）
+COLORS = {
+    "info": 0x5865F2,
+    "ok": 0x57F287,
+    "error": 0xED4245,
+}
+
+
+def make_embed(title: str, description: str = "", kind: str = "info") -> discord.Embed:
+    """コマンドの返事を 1 つの Embed にまとめる。"""
+    return discord.Embed(title=title, description=description or None, color=COLORS[kind])
+
 
 def load_state() -> dict:
     if not STATE_PATH.is_file():
@@ -678,10 +690,15 @@ class SrsBridge(discord.Client):
             try:
                 loaded = load_presets(PRESETS_PATH)
             except PresetError as exc:
-                await interaction.response.send_message(f"presets.yaml が読めない: {exc}", ephemeral=True)
+                await interaction.response.send_message(
+                    embed=make_embed("プリセット", f"presets.yaml が読めない: {exc}", "error"),
+                    ephemeral=True,
+                )
                 return
             if not loaded:
-                await interaction.response.send_message("プリセットが空なの", ephemeral=True)
+                await interaction.response.send_message(
+                    embed=make_embed("プリセット", "プリセットが空なの", "error"), ephemeral=True
+                )
                 return
             current = self.state.get("preset")
             lines = []
@@ -690,7 +707,9 @@ class SrsBridge(discord.Client):
                 lines.append(
                     f"{mark} **{preset.name}** — {preset.host}:{preset.port} / {preset.freq_label} / {preset.coalition}"
                 )
-            await interaction.response.send_message("\n".join(lines)[:1900], ephemeral=True)
+            await interaction.response.send_message(
+                embed=make_embed("プリセット", "\n".join(lines)[:1900]), ephemeral=True
+            )
 
         @tree.command(name="connect", description="プリセットに繋ぐ")
         @app_commands.describe(preset="presets.yaml の名前")
@@ -699,28 +718,36 @@ class SrsBridge(discord.Client):
             try:
                 message = self._connect_preset(preset)
             except KeyError:
-                await interaction.followup.send(f"その名前のプリセットは無いの: {preset}")
+                await interaction.followup.send(
+                    embed=make_embed("接続", f"その名前のプリセットは無いの: {preset}", "error")
+                )
                 return
             except PresetError as exc:
-                await interaction.followup.send(f"presets.yaml が読めない: {exc}")
+                await interaction.followup.send(
+                    embed=make_embed("接続", f"presets.yaml が読めない: {exc}", "error")
+                )
                 return
             except Exception as exc:
                 traceback.print_exc()
-                await interaction.followup.send(f"繋げなかった: {type(exc).__name__}: {exc}")
+                await interaction.followup.send(
+                    embed=make_embed("接続", f"繋げなかった: {type(exc).__name__}: {exc}", "error")
+                )
                 return
-            await interaction.followup.send(message)
+            await interaction.followup.send(embed=make_embed("接続", message, "ok"))
 
         @tree.command(name="disconnect", description="SRS から切る（VC には残る）")
         async def disconnect(interaction: discord.Interaction):
             if self.srs is None:
-                await interaction.response.send_message("繋がってないの", ephemeral=True)
+                await interaction.response.send_message(
+                    embed=make_embed("切断", "繋がってないの", "error"), ephemeral=True
+                )
                 return
             self.srs.stop()
             self.srs = None
             self.mixer.clear()
             self.state.pop("preset", None)
             self._save_state()
-            await interaction.response.send_message("SRS から切った")
+            await interaction.response.send_message(embed=make_embed("切断", "SRS から切った", "ok"))
 
         @tree.command(name="join", description="VC に入って SRS の音を流す")
         @app_commands.describe(channel="入る VC（省略すると実行者と同じ）")
@@ -731,17 +758,22 @@ class SrsBridge(discord.Client):
             if target is None and interaction.user.voice:
                 target = interaction.user.voice.channel
             if target is None:
-                await interaction.followup.send("先に VC に入ってね", ephemeral=True)
+                await interaction.followup.send(
+                    embed=make_embed("VC 参加", "先に VC に入ってね", "error"), ephemeral=True
+                )
                 return
             try:
                 await self._join_voice(target)
             except VoiceJoinError as exc:
-                await interaction.followup.send(str(exc), ephemeral=True)
+                await interaction.followup.send(
+                    embed=make_embed("VC 参加", str(exc), "error"), ephemeral=True
+                )
                 return
             except Exception as exc:
                 traceback.print_exc()
                 await interaction.followup.send(
-                    f"VC に入れなかった: {type(exc).__name__}: {exc}", ephemeral=True
+                    embed=make_embed("VC 参加", f"VC に入れなかった: {type(exc).__name__}: {exc}", "error"),
+                    ephemeral=True,
                 )
                 return
 
@@ -749,7 +781,9 @@ class SrsBridge(discord.Client):
                 detail = f"SRS: {radios_label(self._radios())}"
             else:
                 detail = "SRS はまだ繋がってない（/connect してね）"
-            await interaction.followup.send(f"{target.name} に入った。{detail}")
+            await interaction.followup.send(
+                embed=make_embed("VC 参加", f"{target.name} に入った。{detail}", "ok")
+            )
 
         @tree.command(name="leave", description="VC から抜ける")
         async def leave(interaction: discord.Interaction):
@@ -759,14 +793,18 @@ class SrsBridge(discord.Client):
                 self.voice = None
                 self.mixer.clear()
                 self._save_state()
-                await interaction.followup.send("抜けた")
+                await interaction.followup.send(embed=make_embed("VC 退出", "抜けた", "ok"))
             else:
-                await interaction.followup.send("まだ居ないの", ephemeral=True)
+                await interaction.followup.send(
+                    embed=make_embed("VC 退出", "まだ居ないの", "error"), ephemeral=True
+                )
 
         @tree.command(name="test", description="確認音を 1 秒鳴らして、届いたところまで見る")
         async def play_test_tone(interaction: discord.Interaction):
             if not (self.voice and self.voice.is_connected()):
-                await interaction.response.send_message("先に /join してね", ephemeral=True)
+                await interaction.response.send_message(
+                    embed=make_embed("確認音", "先に /join してね", "error"), ephemeral=True
+                )
                 return
             await interaction.response.defer()
             self.mixer.take_peak()  # ここから測る
@@ -777,11 +815,14 @@ class SrsBridge(discord.Client):
             remaining = self.mixer.local_pending()
             peak = self.mixer.take_peak()
             await interaction.followup.send(
-                "確認音を鳴らした。\n"
-                f"・Discord が読んだ回数: {reads}（0 なら VC まで届いてない）\n"
-                f"・まだ残ってる: {remaining} バイト（0 なら Discord は受け取ってる）\n"
-                f"・ピーク: {peak}（0 なら無音を作ってる）\n"
-                "ピークがあって無音なら、ミュートか再生側の問題"
+                embed=make_embed(
+                    "確認音",
+                    "確認音を鳴らした。\n"
+                    f"・Discord が読んだ回数: {reads}（0 なら VC まで届いてない）\n"
+                    f"・まだ残ってる: {remaining} バイト（0 なら Discord は受け取ってる）\n"
+                    f"・ピーク: {peak}（0 なら無音を作ってる）\n"
+                    "ピークがあって無音なら、ミュートか再生側の問題",
+                )
             )
 
         @tree.command(name="fx", description="ラジオ風エフェクトを変える")
@@ -796,17 +837,22 @@ class SrsBridge(discord.Client):
         async def set_fx(interaction: discord.Interaction, mode: app_commands.Choice[str] | None = None):
             if mode is None:
                 await interaction.response.send_message(
-                    f"エフェクト: {FX_LABELS.get(self.mixer.fx, self.mixer.fx)}", ephemeral=True
+                    embed=make_embed("エフェクト", FX_LABELS.get(self.mixer.fx, self.mixer.fx)),
+                    ephemeral=True,
                 )
                 return
             try:
                 self.mixer.set_fx(mode.value)
             except ValueError as exc:
-                await interaction.response.send_message(str(exc), ephemeral=True)
+                await interaction.response.send_message(
+                    embed=make_embed("エフェクト", str(exc), "error"), ephemeral=True
+                )
                 return
             self.state["fx"] = mode.value
             self._save_state()
-            await interaction.response.send_message(f"エフェクト: {FX_LABELS[mode.value]}")
+            await interaction.response.send_message(
+                embed=make_embed("エフェクト", FX_LABELS[mode.value], "ok")
+            )
 
         @tree.command(name="tune", description="ch ごとに周波数と変調を決める")
         @app_commands.describe(
@@ -831,7 +877,9 @@ class SrsBridge(discord.Client):
             mod: app_commands.Choice[str] | None = None,
         ):
             if self.srs is None:
-                await interaction.response.send_message("先に /connect してね", ephemeral=True)
+                await interaction.response.send_message(
+                    embed=make_embed("周波数", "先に /connect してね", "error"), ephemeral=True
+                )
                 return
 
             await interaction.response.defer()
@@ -842,7 +890,9 @@ class SrsBridge(discord.Client):
                 self.slots[index] = None
             else:
                 if not 0.1 <= freq <= 1300.0:
-                    await interaction.followup.send(f"{freq} は MHz の範囲外", ephemeral=True)
+                    await interaction.followup.send(
+                        embed=make_embed("周波数", f"{freq} は MHz の範囲外", "error"), ephemeral=True
+                    )
                     return
                 if mod is not None:
                     mod_value = mod.value
@@ -851,7 +901,9 @@ class SrsBridge(discord.Client):
                 else:
                     mod_value = "am"
                 if mod_value not in VALID_MODS:
-                    await interaction.followup.send(f"mod が変: {mod_value}", ephemeral=True)
+                    await interaction.followup.send(
+                        embed=make_embed("周波数", f"mod が変: {mod_value}", "error"), ephemeral=True
+                    )
                     return
                 self.slots[index] = (freq, mod_value)
 
@@ -859,19 +911,23 @@ class SrsBridge(discord.Client):
                 self._sync_output()
             except Exception as exc:
                 traceback.print_exc()
-                await interaction.followup.send(f"変えられなかった: {exc}", ephemeral=True)
+                await interaction.followup.send(
+                    embed=make_embed("周波数", f"変えられなかった: {exc}", "error"), ephemeral=True
+                )
                 return
 
             lines = [
                 f"ch{position} = {radio_label(radio) if radio else '空'}"
                 for position, radio in enumerate(self.slots, start=1)
             ]
-            await interaction.followup.send("\n".join(lines))
+            await interaction.followup.send(embed=make_embed("周波数", "\n".join(lines), "ok"))
 
         @tree.command(name="status", description="SRS と VC の状態")
         async def status(interaction: discord.Interaction):
             if self.srs is None:
-                await interaction.response.send_message("SRS には繋がってない", ephemeral=True)
+                await interaction.response.send_message(
+                    embed=make_embed("状態", "SRS には繋がってない", "error"), ephemeral=True
+                )
                 return
             await interaction.response.defer()
             snap = self.srs.snapshot()
@@ -905,20 +961,26 @@ class SrsBridge(discord.Client):
             ]
             if snap["error"]:
                 lines.append(f"エラー: {snap['error']}")
-            await interaction.followup.send("\n".join(lines))
+            await interaction.followup.send(
+                embed=make_embed("状態", "\n".join(lines), "ok" if snap["connected"] else "error")
+            )
 
         @tree.command(name="who", description="どの周波数に誰がいるか（SRS のクライアント一覧から）")
         async def who(interaction: discord.Interaction):
             if self.srs is None:
-                await interaction.response.send_message("SRS に繋がってないの", ephemeral=True)
+                await interaction.response.send_message(
+                    embed=make_embed("周波数にいる人", "SRS に繋がってないの", "error"), ephemeral=True
+                )
                 return
             lines = who_lines(self.srs.clients(), exclude_guid=self.srs.guid)
             if not lines:
                 await interaction.response.send_message(
-                    "誰も周波数に乗ってないみたい", ephemeral=True
+                    embed=make_embed("周波数にいる人", "誰も周波数に乗ってないみたい"), ephemeral=True
                 )
                 return
-            await interaction.response.send_message("\n".join(lines)[:1900])
+            await interaction.response.send_message(
+                embed=make_embed("周波数にいる人", "\n".join(lines)[:1900])
+            )
 
 
 def main() -> None:
